@@ -16,22 +16,29 @@
 // Il numero si ALZA A OGNI CAMBIO di app.js / style.css / index.html.
 // È l'unico interruttore che fa arrivare il codice nuovo su un telefono che
 // ha già l'app installata: senza, resta servita la copia in cache per sempre.
-const VERSION = 'health-v19';
+const VERSION = 'health-v27';
 const SHELL = [
   './',
   './index.html',
   './style.css',
   './giorni.js',
   './sonno.js',
+  './sport-icone.js',
   './sport.js',
   './mine.js',
   './sostanze-catalogo.js',
   './sostanze.js',
   './peso.js',
+  './feel.js',
+  './cibo.js',
+  './sera.js',
+  './bici-lettore.js',
+  './bici.js',
   './impostazioni.js',
   './sport-tipi.js',
   './orologio.js',
   './esporta.js',
+  './sincro.js',
   './app.js',
   './parse-mht.js',
   './manifest.webmanifest',

@@ -1,0 +1,16 @@
+{
+  "name": "151-health-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "description": "151 Health sul PC: guscio Electron attorno a ../www (sorgente, non copia). La Box la tocca solo il processo principale.",
+  "main": "main.js",
+  "dependencies": {
+    "electron": "42.5.0",
+    "ssh2": "^1.17.0"
+  },
+  "desktopName": "151-health.desktop",
+  "scripts": {
+    "start": "./launch.sh",
+    "electron-dist": "node node_modules/electron/install.js"
+  }
+}

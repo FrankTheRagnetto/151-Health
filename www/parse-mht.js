@@ -4,7 +4,7 @@
  *
  * FONTE UNICA: questo stesso file è usato
  *   - dall'app nel browser (bottone "Cambia scheda")
- *   - da tools/build-plan.js sotto node, per generare plan.json
+ *   - da tools/build-plan.cjs sotto node, per generare plan.json
  * Se il parser cambia, cambia in un posto solo.
  *
  * Non dipende dal DOM: usa una mini-estrazione a regex, così gira identico

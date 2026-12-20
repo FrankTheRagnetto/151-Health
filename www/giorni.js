@@ -11,7 +11,7 @@
  * arriveranno allo stesso modo, senza toccare questo file.
  *
  *   Health.area({
- *     id: 'sport', label: 'Sport', color: 'var(--sport)', sign: 'A',
+ *     id: 'sport', color: 'var(--sport)',   (il nome del riquadro sta in SLOTS)
  *     days: function () { return { '2026-10-06': [voce, …], … }; }
  *   });
  *   voce = { title, sub, value, tone: 'pr'|'up'|'live'|'', go: '#/…' }
@@ -41,6 +41,22 @@ var storia = { sleep: {}, sport: [], subs: {} };
 
 function d2(n) { return (n < 10 ? '0' : '') + n; }
 function ymd(d) { return d.getFullYear() + '-' + d2(d.getMonth() + 1) + '-' + d2(d.getDate()); }
+/** L'ora del telefono, sempre 24 h: «14:05». Accetta Date, ms o ISO. L'UNICO posto dove si scrive. */
+function ora(x) { var d = x instanceof Date ? x : new Date(x); return d2(d.getHours()) + ':' + d2(d.getMinutes()); }
+/** «today at 14:05» · «Sunday 6 December at 14:05»; con `ieri` anche «yesterday at 14:05» (lo usa l'orologio). */
+function quando(x, ieri) {
+  var d = x instanceof Date ? x : new Date(x), n = new Date(), g = ymd(d);
+  if (g === ymd(n)) return 'today at ' + ora(d);
+  if (ieri && g === ymd(new Date(n.getFullYear(), n.getMonth(), n.getDate() - 1, 12))) return 'yesterday at ' + ora(d);
+  return dataLunga(d) + ' at ' + ora(d);
+}
+/* LE date dell'app, una famiglia sola:
+   lunga «Sunday 6 December», corta «6 Dec», l'ora sempre 24 h «14:05» (d2). L'anno solo se non è
+   quest'anno, o se `anno` lo chiede (i fogli da stampare). Accetta Date, ISO o la chiave 'AAAA-MM-GG'. */
+function laData(x) { return x instanceof Date ? x : new Date(/^\d{4}-\d\d-\d\d$/.test(x) ? x + 'T12:00:00' : x); }
+function lAnno(d, anno) { return anno || d.getFullYear() !== new Date().getFullYear() ? ' ' + d.getFullYear() : ''; }
+function dataLunga(x, anno) { var d = laData(x); return GIORNI[d.getDay()] + ' ' + d.getDate() + ' ' + MESI[d.getMonth()] + lAnno(d, anno); }
+function dataCorta(x, anno) { var d = laData(x); return d.getDate() + ' ' + MESI[d.getMonth()].slice(0, 3) + lAnno(d, anno); }
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
     return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
@@ -84,7 +100,8 @@ function view(app, go) {
 
   if (picking) return pickView(app, go, all);
 
-  out += '<div class="cal">';
+  // sul PC il mese a sinistra e il giorno a destra (style.css, .days); sul telefono uno sotto l'altro
+  out += '<div class="days"><div class="days-cal"><div class="cal">';
   ['M', 'T', 'W', 'T', 'F', 'S', 'S'].forEach(function (g) { out += '<div class="cal-h">' + g + '</div>'; });
   for (var i = 0; i < lead; i++) out += '<div class="cal-x"></div>';
   for (var d = 1; d <= len; d++) {
@@ -94,14 +111,21 @@ function view(app, go) {
       (k > todayK ? '<div class="r"><i></i><i></i></div><div class="r"><i></i><i></i></div>' : cellOf(k, all[k] || [])) +
       '</button>';
   }
+  // SEMPRE sei righe: un mese di cinque righe e uno di sei non spostano il giorno sotto
+  for (var j = lead + len; j < 42; j++) out += '<div class="cal-x"></div>';
   out += '</div>';
 
   // il giorno scelto: «quel giorno è successo questo» — QUATTRO riquadri, sempre
   // gli stessi, sempre nello stesso posto: in alto Sonno ·
   // Allenamento, in basso Peso · Sostanze. Non ce n'è un quinto.
   var pd = new Date(picked + 'T12:00:00');
-  out += '<h2 class="cal-day">' + GIORNI[pd.getDay()] + ' ' + pd.getDate() + ' ' + MESI[pd.getMonth()] +
-    (picked === todayK ? ' — today' : '') + '</h2><div class="tiles">';
+  // ieri non segnato si vede chiaro: un richiamo accanto al titolo di oggi → la sera guidata di ieri
+  var yk = ymd(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1, 12));
+  var SE = window.Health.sera, ieriManca = picked === todayK && SE && SE.manca(yk).length;
+  // col richiamo accanto il titolo si accorcia («Wed 30 Dec — today»): mai su due righe, niente salti
+  out += '</div><div class="days-day"><div class="day-h"><h2 class="cal-day">' + (ieriManca ? GIORNI[pd.getDay()].slice(0, 3) + ' ' + dataCorta(pd) : dataLunga(pd)) +
+    (picked === todayK ? ' — today' : '') + '</h2>' +
+    (ieriManca ? '<button class="ieri-b" data-ieri>Yesterday not logged ›</button>' : '') + '</div><div class="tiles">';
   var dayItems = all[picked] || [];
   SLOTS.forEach(function (sl) {
     var a = byId(sl.id), its = dayItems.filter(function (it) { return it.area === a && !it.v.empty; })
@@ -115,8 +139,18 @@ function view(app, go) {
       '<small>' + esc(t.sub || '') + '</small></button>';
   });
   out += '</div>';
+  // come stai (feel.js): una striscia sotto i quattro, non un quinto riquadro
+  var F = window.Health.feel, C = window.Health.cibo;
+  if (F) out += F.block(picked, picked > todayK);
+  // i pasti (cibo.js): una riga sotto come stai, non un quinto riquadro
+  if (C) out += C.block(picked, picked > todayK);
+  out += '</div></div>';
 
   app.innerHTML = out;
+  if (F) F.wire(app);
+  if (C) C.wire(app, function () { view(app, go); });
+  var ib = app.querySelector('[data-ieri]');
+  if (ib) ib.onclick = function () { go('#/sera/' + yk); };
   app.querySelectorAll('[data-day]').forEach(function (b) {
     b.onclick = function () { picked = b.dataset.day; view(app, go); };
   });
@@ -248,6 +282,67 @@ function askNum(label, cur, onOk) {
     inp.focus(); inp.select();
   });
 }
+/**
+ * Il bigliettino in basso (#toast di index.html), uno per tutta l'app: 2,6 s, la durata dei messaggi
+ * di «Esporta tutto» che portano il nome del file (la palestra ne usava 2,1). Un timer solo: un messaggio
+ * nuovo non viene spento da quello di prima.
+ */
+var toastT = null;
+function toast(msg) {
+  var el = document.getElementById('toast');
+  if (!el) return;
+  el.textContent = msg; el.classList.add('show');
+  clearTimeout(toastT);
+  toastT = setTimeout(function () { el.classList.remove('show'); }, 2600);
+}
+/** Un file .json che esce dal telefono, chiesto dall'utente (backup della palestra, «Esporta tutto»). */
+function scarica(name, text) {
+  // dentro l'APK un <a download> non scarica niente: scrive il guscio (Download)
+  if (window.SchedaNative) return SchedaNative.saveFile(name, text);
+  var u = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  var a = document.createElement('a');
+  a.href = u; a.download = name;
+  document.body.appendChild(a); a.click();
+  setTimeout(function () { URL.revokeObjectURL(u); a.remove(); }, 1000);
+  return true;
+}
+/**
+ * Il foglio da stampare o salvare in PDF (#sheet), sopra l'app: «Save as PDF» e «Close». `doc` = il suo HTML.
+ * Lo usano la palestra (app.js) e «Tutto in PDF» (esporta.js).
+ */
+function foglio(doc) {
+  // ⚠ il foglio nasce con createElement e va nel body: un div costruito dentro un contenitore usa-e-getta
+  // avrebbe già un parentNode e non ci finirebbe mai (i bottoni non esisterebbero)
+  var sheet = document.getElementById('sheet');
+  if (!sheet) { sheet = document.createElement('div'); sheet.id = 'sheet'; }
+  sheet.innerHTML = '<div class="close noprint" style="margin-bottom:14px">' +
+    '<button class="btn primary small" id="doPrint">Save as PDF</button> ' +
+    '<button class="btn small ghost" id="closeSheet">Close</button></div>' + doc;
+  if (!sheet.parentNode) document.body.appendChild(sheet);
+  sheet.classList.add('on');
+  sheet.querySelector('#doPrint').onclick = function () {
+    // dentro l'APK window.print() non fa niente: stampa il guscio
+    if (window.SchedaNative) SchedaNative.print(); else window.print();
+  };
+  sheet.querySelector('#closeSheet').onclick = function () { sheet.classList.remove('on'); };
+}
+
+/**
+ * Un deposito di localStorage letto in un modo solo (feel.js, bici.js, mine.js). Assente o vuoto →
+ * `nuovo()`. Un testo che non è JSON o non ha la forma giusta (`buono(o)` falso) NON si butta: torna in `rotto`
+ * e chi legge lo mette da parte in `<chiave>.broken` (daParte) PRIMA di scrivere sulla chiave. I formati restano
+ * quelli di ogni pagina: qui si decide solo cosa succede all'illeggibile.
+ */
+function deposito(key, buono, nuovo) {
+  var raw = null;
+  try { raw = localStorage.getItem(key); } catch (e) { raw = null; }
+  if (!raw) return { d: nuovo(), rotto: null };
+  var o = null;
+  try { o = JSON.parse(raw); } catch (e) { o = null; }
+  return o && buono(o) ? { d: o, rotto: null } : { d: nuovo(), rotto: raw };
+}
+function daParte(key, raw) { try { localStorage.setItem(key + '.broken', raw); } catch (e) {} }
+
 /** Chiude la finestrella; vero se era aperta. */
 function popClose() {
   var el = document.getElementById('pop');
@@ -339,9 +434,31 @@ window.Health = {
   dayTiles: dayTiles,
   ymd: ymd,
   d2: d2,
+  ora: ora,
+  quando: quando,
+  toast: toast,
+  scarica: scarica,
+  foglio: foglio,
+  deposito: deposito,
+  daParte: daParte,
+  /** Ogni durata, in un modo solo: minuti → «5h24». */
+  durata: function (min) { min = Math.max(0, Math.round(min)); return Math.floor(min / 60) + 'h' + d2(min % 60); },
+  dataLunga: dataLunga,
+  dataCorta: dataCorta,
   esc: esc,
   GIORNI: GIORNI,
   MESI: MESI,
+  /**
+   * I depositi dell'utente in localStorage, UNA lista per tutta l'app: nome nel file di «Esporta tutto»
+   * (esporta.js) → chiave. La stessa lista va sulla Box (sincro.js). Un deposito nuovo si aggiunge QUI e basta;
+   * scheda, sostanze e peso ci sono dal primo giorno, gli altri sono arrivati dopo (esporta.js, rimetti).
+   * feel: · no: le registrazioni false tolte · bici: la cyclette · nomi: i nomi dati da un altro programma (diario/machine) · cibo: i pasti
+   */
+  DEPOSITI: { scheda: 'scheda.v1', sostanze: 'health.v1', peso: 'health.peso.v1', mine: 'health.mine.v1',
+              feel: 'health.feel.v1', no: 'health.sport.no.v1', bici: 'health.bici.v1', nomi: 'health.sport.nomi.v1',
+              cibo: 'health.cibo.v1' },
+  /** Dentro il guscio del PC (desktop/)? Lì Zepp non c'è: l'orologio arriva dalla Box. */
+  sulPC: function () { var C = window.Capacitor; return !!(C && typeof C.getPlatform === 'function' && C.getPlatform() === 'electron'); },
   /** «indietro» dal calendario: chiude la scelta del mese, se è aperta. */
   back: function () { if (picking) { picking = false; return true; } return false; },
   ret: null            // dove riporta «indietro» da una pagina aperta dal calendario

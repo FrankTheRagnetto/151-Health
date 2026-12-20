@@ -16,9 +16,8 @@
 'use strict';
 var H = window.Health, d2 = H.d2, esc = H.esc;
 
-function hm(min) { return Math.floor(min / 60) + 'h' + d2(min % 60); }
-function dur(min) { return min >= 60 ? hm(min) : min + ' min'; }
-function clock(ts) { var d = new Date(ts * 1000); return d2(d.getHours()) + ':' + d2(d.getMinutes()); }
+function hm(min) { return H.durata(min); }      // una durata, un modo (giorni.js)
+function clock(ts) { return H.ora(ts * 1000); }
 function nights() { return Object.keys(H.storia.sleep).sort(); }
 function row(k) {
   var r = H.storia.sleep[k];
@@ -27,12 +26,12 @@ function row(k) {
 }
 
 H.area({
-  id: 'sonno', label: 'Sleep', color: 'var(--sleep)', sign: 'S',
+  id: 'sonno', color: 'var(--sleep)',
   // il quadratino: le ore dormite; verde da 80 di punteggio, rosso sotto 60 (scelta /apps, 13/10)
   cell: function (k) {
     var r = row(k);
     if (!r) return null;
-    var h = Math.floor(r.total / 60), txt = h >= 10 ? h + 'h' : h + ':' + d2(r.total % 60);
+    var h = Math.floor(r.total / 60), txt = h >= 10 ? h + 'h' : H.durata(r.total);   // nella casella: «5h51», da 10 ore solo «10h»
     return { cls: 's' + (r.score >= 80 ? ' g' : r.score && r.score < 60 ? ' r' : ''), html: txt };
   },
   tile: function (k) {
@@ -44,7 +43,7 @@ H.area({
     var out = {};
     Object.keys(H.storia.sleep).forEach(function (k) {
       var r = row(k);
-      out[k] = [{ title: 'Sleep', sub: clock(r.start) + ' → ' + clock(r.end) + ' · deep ' + dur(r.deep),
+      out[k] = [{ title: 'Sleep', sub: clock(r.start) + ' → ' + clock(r.end) + ' · deep ' + hm(r.deep),
                   value: hm(r.total), go: '#/sonno/' + k }];
     });
     return out;
@@ -54,9 +53,11 @@ H.area({
 /** L'ipnogramma: una riga per fase (sveglio in alto, profondo in basso). */
 function hypno(r) {
   var Y = { 7: 0, 8: 22, 4: 44, 5: 66 };
-  var C = { 7: 'var(--down)', 8: 'var(--sleep)', 4: 'rgba(139,124,246,.45)', 5: '#5b4bd1' };
+  var C = { 7: 'var(--down)', 8: 'var(--sleep)', 4: 'var(--sleep-light)', 5: 'var(--sleep-deep)' };   // i colori stanno in style.css
   var st = r.st;
-  if (!st.length) return '<p class="sub">No sleep stages for this night.</p>';
+  // senza fasi la stessa altezza del grafico: passando da una notte all'altra niente salta
+  if (!st.length) return '<div class="hyp hyp-none"><p class="sub">No sleep stages for this night.</p></div>' +
+    '<div class="hyp-t"><span>' + clock(r.start) + '</span><span>' + clock(r.end) + '</span></div>';
   var a = st[0], b = st[st.length - 2] + 1, span = Math.max(1, b - a), out = '';
   for (var i = 0; i < st.length; i += 3) {
     var m = st[i + 2]; if (Y[m] == null) continue;
@@ -78,17 +79,18 @@ H.page('sonno', function (app, go, parts) {
   var k = parts[1] && H.storia.sleep[parts[1]] ? parts[1] : all[all.length - 1];
   var r = row(k), i = all.indexOf(k);
   var dd = new Date(k + 'T12:00:00'), prev = new Date(dd); prev.setDate(dd.getDate() - 1);
-  var out = '<div class="kick">Sleep · night from ' + H.GIORNI[prev.getDay()] + ' to ' + H.GIORNI[dd.getDay()] + ' ' +
-    dd.getDate() + ' ' + H.MESI[dd.getMonth()] + (dd.getFullYear() !== new Date().getFullYear() ? ' ' + dd.getFullYear() : '') + '</div>' +
+  // sul PC la notte a sinistra e la settimana a destra; sul telefono una sotto l'altra
+  // il titolo grande come ogni zona
+  var out = '<h1>Sleep</h1><div class="pc2"><div><div class="kick">Night from ' + H.GIORNI[prev.getDay()] + ' to ' + H.dataLunga(dd) + '</div>' +
     '<div class="sl-top"><div class="big">' + Math.floor(r.total / 60) + '<small>h</small>' + d2(r.total % 60) + '</div>' +
     (r.score ? '<div class="sl-score"><span>score</span><b>' + r.score + '</b></div>' : '') + '</div>' +
     '<p class="sub">' + clock(r.start) + ' → ' + clock(r.end) + (r.rhr ? ' · resting heart rate ' + r.rhr : '') + '</p>' +
     '<div class="card">' + hypno(r) +
-      '<div class="phases"><div><b>' + dur(r.deep) + '</b>deep</div><div><b>' + dur(r.light) + '</b>light</div>' +
-      '<div><b>' + dur(r.rem) + '</b>REM</div><div><b class="v-down">' + dur(r.awake) + '</b>awake</div></div></div>' +
+      '<div class="phases"><div><b>' + hm(r.deep) + '</b>deep</div><div><b>' + hm(r.light) + '</b>light</div>' +
+      '<div><b>' + hm(r.rem) + '</b>REM</div><div><b class="v-down">' + hm(r.awake) + '</b>awake</div></div></div>' +
     '<div class="row sl-nav"><button class="btn small ghost" data-to="' + (all[i - 1] || '') + '"' + (i ? '' : ' disabled') + '>‹ previous night</button>' +
       '<button class="btn small ghost" data-to="' + (all[i + 1] || '') + '"' + (all[i + 1] ? '' : ' disabled') + '>next night ›</button></div>' +
-    '<h2>Last 7 nights</h2><div class="card"><div class="bars">';
+    '</div><div><h2>Last 7 nights</h2><div class="card"><div class="bars">';
   all.slice(Math.max(0, i - 6), i + 1).forEach(function (n) {
     var x = row(n), nd = new Date(n + 'T12:00:00');
     out += '<button class="' + (n === k ? 'on' : '') + '" data-to="' + n + '"><i style="height:' +
@@ -96,7 +98,7 @@ H.page('sonno', function (app, go, parts) {
       H.GIORNI[nd.getDay()].charAt(0).toUpperCase() + ' ' + nd.getDate() + '<small>' + hm(x.total) + '</small></button>';
   });
   out += '</div></div><p class="sub">from the watch · ' + all.length + ' nights since ' +
-    new Date(all[0] + 'T12:00:00').getFullYear() + '</p>';
+    new Date(all[0] + 'T12:00:00').getFullYear() + '</p></div></div>';
   app.innerHTML = out;
   app.querySelectorAll('[data-to]').forEach(function (b) {
     b.onclick = function () { if (b.dataset.to) go('#/sonno/' + b.dataset.to); };

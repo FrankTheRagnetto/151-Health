@@ -2,7 +2,7 @@
   "name": "151-health",
   "private": true,
   "license": "MIT",
-  "version": "0.10.4",
+  "version": "0.16.0",
   "description": "151 Health: a private, offline health diary for Android (Capacitor).",
   "scripts": {
     "test": "node tests/run.mjs",

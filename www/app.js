@@ -58,9 +58,8 @@
  * della salute. Le leggi qui sopra restano intatte. Health aggiunge solo:
  * la rotta `#/giorni` (il calendario, `giorni.js`, a cui la palestra porta i
  * suoi allenamenti con `Health.palestra`, via sport.js), la barra in fondo a
- * due livelli (Giorni · Sport · Sonno · Sostanze, e dentro Sport: Palestra ·
- * Allenamenti · Record · Scheda) e
- * l'aspetto «Notte blu» (style.css). Il deposito `scheda.v1` è lo stesso
+ * due livelli (Days · Sport · Sleep · Settings, e dentro Sport: Train ·
+ * History; index.html) e l'aspetto «Notte blu» (style.css). Il deposito `scheda.v1` è lo stesso
  * della Scheda: un backup della Scheda si ripristina qui così com'è.
  *
  * Mappa del file — otto sezioni, in quest'ordine:
@@ -76,6 +75,7 @@
  * ========================================================================= */
 (function () {
 'use strict';
+var d2 = Health.d2, esc = Health.esc, toast = Health.toast;   // una casa sola per tutta l'app (giorni.js)
 
 // --------------------------------------------------------------------------
 // 1. DEPOSITO
@@ -118,10 +118,13 @@ function load() {
 function save() {
   try {
     localStorage.setItem(KEY, JSON.stringify(S));
+    if (Health.sincro) Health.sincro.segna(KEY);    // la Box (sincro.js)
   } catch (e) {
     toast('Storage full: export a backup and free some space.');
   }
 }
+
+(Health.ricarica = Health.ricarica || {})[KEY] = load;   // dopo un arrivo dalla Box (sincro.js)
 
 /* --- IndexedDB: solo le immagini di una scheda caricata a mano ----------- */
 var IDB = (function () {
@@ -344,7 +347,6 @@ function setText(set, mode) {
   var kg = +set.kg || 0, r = +set.reps || 0;
   var right = mode.unit === 'sec' ? secText(r) : num(r) + (mode.load ? '' : ' reps');
   if (mode.load && kg > 0) return num(kg) + '×' + right;
-  if (mode.load && kg <= 0) return right;
   return right;
 }
 
@@ -450,13 +452,10 @@ function lastTime(exk, beforeId) {
 // 4. UTILITÀ VARIE — testo, tempo, scorciatoie del DOM
 // --------------------------------------------------------------------------
 
-var GIORNI = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-var MESI = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-function d2(n) { return (n < 10 ? '0' : '') + n; }
-function fmtDate(iso) { var d = new Date(iso); return GIORNI[d.getDay()] + ' ' + d.getDate() + ' ' + MESI[d.getMonth()] + ' ' + d.getFullYear(); }
-function fmtShort(iso) { var d = new Date(iso); return d.getDate() + ' ' + MESI[d.getMonth()]; }
-function fmtTime(iso) { var d = new Date(iso); return d2(d.getHours()) + ':' + d2(d.getMinutes()); }
+// le date: la famiglia unica di giorni.js
+function fmtDate(iso) { return Health.dataLunga(iso); }
+function fmtShort(iso) { return Health.dataCorta(iso); }
+function fmtTime(iso) { return Health.ora(iso); }
 /** « · 52 min», oppure niente: «0 min» sembra un guasto e non dice nulla
  *  (stessa regola del foglio da stampare). */
 function durText(w) {
@@ -466,23 +465,8 @@ function durText(w) {
 function mmss(sec) { return Math.floor(sec / 60) + ':' + d2(sec % 60); }
 function fmtDur(ms) {
   var m = Math.max(0, Math.round(ms / 60000));
-  return m >= 60 ? Math.floor(m / 60) + 'h ' + d2(m % 60) : m + ' min';
+  return Health.durata(m);   // una durata, un modo: «0h17»
 }
-function esc(s) {
-  return String(s == null ? '' : s)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
-
-var toastT = null;
-function toast(msg) {
-  var el = document.getElementById('toast');
-  el.textContent = msg; el.classList.add('show');
-  clearTimeout(toastT);
-  toastT = setTimeout(function () { el.classList.remove('show'); }, 2100);
-}
-
-function h(html) { var d = document.createElement('div'); d.innerHTML = html; return d; }
 // già lì (es. la scheda caricata dallo stato vuoto di #/home): hashchange non scatta, si ridisegna a mano
 function go(hash) { if (location.hash === hash) render(); else location.hash = hash; }
 
@@ -504,6 +488,7 @@ function nextDayN() {
   if (!S.plan || !S.plan.days.length) return 1;
   var n = S.plan.days.length;
   for (var i = S.history.length - 1; i >= 0; i--) {
+    if (S.planFrom && (S.history[i].startedAt || '') < S.planFrom) break;   // fatto col piano di prima
     var d = S.history[i].dayN;
     if (d) return (d % n) + 1;
   }
@@ -555,7 +540,7 @@ function viewHome() {
   out += '<h2>So far</h2><div class="tally">' +
     '<div><div class="lcd">' + lcdHTML(tot) + '</div><span>workouts</span></div>' +
     '<div><div class="lcd">' + lcdHTML(analyze(S.history).records.length) + '</div><span>exercises</span></div>' +
-    '<div><div class="lcd">' + (ult ? lcdHTML(d2(ult.getDate()) + '.' + d2(ult.getMonth() + 1)) : lcdHTML('--')) + '</div><span>last time</span></div>' +
+    '<div><div class="lcd">' + (ult ? lcdHTML(fmtShort(ult)) : lcdHTML('--')) + '</div><span>last time</span></div>' +
     '</div>';
 
   if (p.expiry) out += '<p class="sub">Plan by ' + esc(p.instructor || '—') + ' · expires ' + esc(p.expiry) + '</p>';
@@ -571,6 +556,7 @@ function viewHome() {
   var dz = app.querySelector('[data-act="discard"]'); if (dz) dz.onclick = function () {
     Health.ask('Discard the workout in progress? It will not go into your history.', 'Discard', function () { S.active = null; save(); render(); }, true);
   };
+  trainTail();
 }
 
 function viewNoPlan() {
@@ -582,6 +568,27 @@ function viewNoPlan() {
     '<input type="file" id="mhtfile" accept=".mht,.mhtml,message/rfc822,multipart/related">' +
     '</div>';
   document.getElementById('mhtfile').onchange = function (ev) { importMht(ev.target.files[0]); };
+  trainTail();
+}
+/** Sotto la palestra: My workouts (mine.js) e la porta del piano della palestra. */
+function trainTail() {
+  // la palestra in una colonna, My workouts nell'altra: sul PC affiancate (style.css, .train), sul telefono una sotto l'altra
+  var wrap = document.createElement('div'), gym = document.createElement('div'), side = document.createElement('div');
+  wrap.className = 'train'; gym.className = 'train-gym'; side.className = 'train-mine';
+  while (app.firstChild) gym.appendChild(app.firstChild);
+  wrap.appendChild(gym); wrap.appendChild(side); app.appendChild(wrap);
+  if (Health.mine) { var box = document.createElement('div'); side.appendChild(box); Health.mine.list(box); }
+  var b = document.createElement('button');
+  b.className = 'btn ghost'; b.dataset.plan = '1'; b.textContent = 'Gym plan · change it or print it';
+  b.onclick = function () { go('#/scheda'); };
+  // la cyclette dalla foto del suo schermo (bici.js)
+  if (Health.bici) {
+    var a = document.createElement('button');
+    a.className = 'btn'; a.dataset.addWorkout = '1'; a.textContent = 'Add workout · bike photo';
+    a.onclick = function () { go('#/bici'); };
+    side.appendChild(a);
+  }
+  side.appendChild(b);
 }
 
 /* --- anteprima di un giorno ---------------------------------------------- */
@@ -662,6 +669,9 @@ function startWorkout(dayN, sure) {
 // mostra solo sulla serie fatta, così ridisegnare la riga non tocca il tasto.
 var CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12.5l5 5 10-11" fill="none" ' +
   'stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+// La spunta piccola delle liste da scegliere (sostanze, pesate di Laica): 16 px, tratto più corto. È un'altra
+// misura della stessa idea, non una copia: unirle cambierebbe il disegno, e lo decide l'utente.
+var TICK = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 // LA SERIE IN CORSO. La spunta ha due tocchi: il primo
 // fa partire la serie (`t0`), il secondo la dà per fatta (`t1`, `done`). Una
@@ -707,7 +717,7 @@ function stepper(k, i, field, st, mode) {
  * e una proposta non può alzare l'asticella.
  */
 function liveBar(k, i, histBest) {
-  var bar = histBest == null ? null : histBest;
+  var bar = histBest;
   var sets = (S.active && S.active.sets[k]) || [];
   for (var j = 0; j < i && j < sets.length; j++) {
     if (!sets[j].done) continue;
@@ -952,16 +962,66 @@ function bump(k, i, field, dir) {
   if (navigator.vibrate) navigator.vibrate(8);
 }
 
+/* --- IL MOTORE DELLA SERIE IN CORSA ------------------------------------------
+ * Uno solo per la palestra e per «My workouts» (mine.js la prende da Health.kit): prima era scritto due
+ * volte. Lavora su `liste` = le serie di ogni esercizio, { chiave: [serie…] } in palestra (S.active.sets) o
+ * [[serie…], …] in My workouts (le voci, per indice); `aTempo(k)` dice se l'esercizio k si misura in secondi.
+ * Non tocca i depositi: cambia solo le serie che gli dai, come prima. */
+function chiavi(liste) { return Array.isArray(liste) ? liste.map(function (x, n) { return n; }) : Object.keys(liste); }
 /** La serie in corso, { k, i }, o null: quella partita (`t0`) e non ancora fatta. */
-function runningSet() {
-  var w = S.active, r = null;
-  if (!w) return null;
-  Object.keys(w.sets).forEach(function (k) {
-    w.sets[k].forEach(function (s, i) { if (s.t0 && !s.done && !r) r = { k: k, i: i }; });
+function corre(liste) {
+  var r = null;
+  chiavi(liste).forEach(function (k) {
+    liste[k].forEach(function (s, i) { if (s.t0 && !s.done && !r) r = { k: k, i: i }; });
   });
   return r;
 }
-
+function tuttoFatto(liste) {
+  return chiavi(liste).every(function (k) { return liste[k].every(function (s) { return s.done; }); });
+}
+/**
+ * Da quando corre il recupero (ms), o 0. Non è uno stato a parte: si legge
+ * dalle serie, così una pagina riaperta lo ritrova uguale. Corre dalla fine
+ * dell'ultima serie fatta (`t1`) finché non parte una serie dopo (il primo
+ * tocco della sua spunta). Dopo l'ultima serie in assoluto non corre:
+ * lì si termina.
+ */
+function recuperoDa(liste) {
+  if (corre(liste) || tuttoFatto(liste)) return 0;
+  var end = 0, start = 0;
+  chiavi(liste).forEach(function (k) {
+    liste[k].forEach(function (s) {
+      if (s.done && s.t1 > end) end = s.t1;
+      if (s.t0 > start) start = s.t0;
+    });
+  });
+  return end && start < end ? end : 0;
+}
+/** La serie è fatta: la fine (`t1`) e, se è a tempo, il tempo preciso fra i due tocchi. */
+function chiudi(st, sec, now) {
+  st.done = true;
+  st.t1 = now;
+  if (sec && st.t0) st.reps = Math.max(0, Math.round((now - st.t0) / 10) / 100);
+}
+/**
+ * Un tocco sulla spunta. Ferma → parte. In corsa → fatta. Fatta → torna
+ * ferma (la correzione: gli orari si tolgono, la serie torna una proposta).
+ * Una serie per volta: farne partire un'altra chiude quella che correva.
+ * Torna le chiavi degli esercizi toccati (da ridisegnare).
+ */
+function tocco(liste, k, i, now, aTempo) {
+  var st = liste[k][i], touched = [k];
+  if (st.done) {
+    st.done = false; delete st.t0; delete st.t1;
+  } else if (st.t0) {
+    chiudi(st, aTempo(k), now);
+  } else {
+    var r = corre(liste);
+    if (r) { chiudi(liste[r.k][r.i], aTempo(r.k), now); if (touched.indexOf(r.k) < 0) touched.push(r.k); }
+    st.t0 = now; delete st.t1;
+  }
+  return touched;
+}
 /** Il tasto della spunta: vuoto, in corsa (il tempo della serie) o fatto (il segno). */
 function tickBtn(k, i, st) {
   var run = st.t0 && !st.done;
@@ -970,30 +1030,60 @@ function tickBtn(k, i, st) {
     '<span class="tt">' + (run ? clockOf(Date.now() - st.t0) : '') + '</span></button>';
 }
 function clockOf(ms) { var s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ':' + d2(s % 60); }
-
-/** La serie è fatta: la fine (`t1`) e, se è a tempo, il tempo preciso fra i due tocchi. */
-function finishSet(k, i, now) {
-  var st = S.active.sets[k][i], mode = S.active.modes[k] || baseMode();
-  st.done = true;
-  st.t1 = now;
-  if (mode.unit === 'sec' && st.t0) st.reps = Math.max(0, Math.round((now - st.t0) / 10) / 100);
+/**
+ * La barra in fondo durante l'allenamento: il quadrante grande dell'orologio,
+ * il conto delle serie, «Finish». `id` = gli id dei tre pezzi; toglie quella di prima.
+ */
+function barraViva(cls, id, fine) {
+  var old = document.querySelector('.livebar');
+  if (old) old.remove();
+  var bar = document.createElement('div');
+  bar.className = cls;
+  bar.innerHTML = '<button class="clock lcd" id="' + id.clock + '" aria-label="time"><small>time</small><span class="dg">0:00</span></button>' +
+    '<div class="count" id="' + id.count + '">0/0</div>' +
+    '<button class="btn primary" id="' + id.finish + '" style="flex:1">Finish</button>';
+  document.body.appendChild(bar);
+  bar.querySelector('#' + id.finish).onclick = fine;
+  return bar;
+}
+/**
+ * Il quadrante: di solito da quanto ti alleni; durante il RECUPERO (`da`, vedi
+ * recuperoDa) si accende e CONTA IN AVANTI il recupero fatto finora.
+ */
+function quadrante(el, startedAt, da) {
+  var txt, lbl;
+  if (da) {
+    var past = Math.max(0, Math.floor((Date.now() - da) / 1000));
+    txt = Math.floor(past / 60) + ':' + d2(past % 60); lbl = 'rest';
+    el.classList.add('rest');
+  } else {
+    var ms = Date.now() - new Date(startedAt).getTime();
+    var m = Math.floor(ms / 60000);
+    txt = Math.floor(m / 60) ? Math.floor(m / 60) + ':' + d2(m % 60) + ':' + d2(Math.floor(ms / 1000) % 60)
+                             : m + ':' + d2(Math.floor(ms / 1000) % 60);
+    lbl = 'time';
+    el.classList.remove('rest');
+  }
+  el.innerHTML = '<small>' + lbl + '</small>' + lcdHTML(txt);
+}
+/** Alla fine va SOLO quello che hai spuntato: le serie apparecchiate e mai confermate non sono accadute. */
+function fatte(sets, conTarget) {
+  return sets.filter(function (s) { return s.done; }).map(function (s, i) {
+    var o = { s: i + 1, kg: s.kg, reps: s.reps };
+    if (conTarget) o.target = s.target;
+    if (s.t0) o.t0 = s.t0;     // orari della serie (dal 20/10): campi in più,
+    if (s.t1) o.t1 = s.t1;     // un backup vecchio resta valido così com'è
+    return o;
+  });
 }
 
-/**
- * Un tocco sulla spunta. Ferma → parte. In corsa → fatta. Fatta → torna
- * ferma (la correzione: gli orari si tolgono, la serie torna una proposta).
- */
+/** In palestra: la serie in corso, il secondo tocco, «a tempo». */
+function aTempo(k) { return (S.active.modes[k] || baseMode()).unit === 'sec'; }
+function runningSet() { return S.active ? corre(S.active.sets) : null; }
+function finishSet(k, i, now) { chiudi(S.active.sets[k][i], aTempo(k), now); }
+
 function tapTick(k, i) {
-  var st = S.active.sets[k][i], now = Date.now(), touched = [k];
-  if (st.done) {
-    st.done = false; delete st.t0; delete st.t1;
-  } else if (st.t0) {
-    finishSet(k, i, now);
-  } else {
-    var r = runningSet();
-    if (r) { finishSet(r.k, r.i, now); if (touched.indexOf(r.k) < 0) touched.push(r.k); }
-    st.t0 = now; delete st.t1;
-  }
+  var st = S.active.sets[k][i], touched = tocco(S.active.sets, k, i, Date.now(), aTempo);
   save();
   touched.forEach(refreshEx);
   updateProgress();
@@ -1094,12 +1184,6 @@ function cssEsc(s) {
   return String(s).replace(/["\\]/g, '\\$&');
 }
 
-function allDone() {
-  return Object.keys(S.active.sets).every(function (k) {
-    return S.active.sets[k].every(function (s) { return s.done; });
-  });
-}
-
 function updateProgress() {
   if (!S.active) return;
   var tot = 0, done = 0;
@@ -1119,16 +1203,8 @@ function updateProgress() {
  * (niente conto alla rovescia). Toccarlo non fa niente.
  */
 function drawLiveBar() {
-  var old = document.querySelector('.livebar');
-  if (old) old.remove();
-  if (!S.active) return;
-  var bar = h('<div class="livebar">' +
-    '<button class="clock lcd" id="liveClock" aria-label="time"><small>time</small><span class="dg" data-g="8:88">0:00</span></button>' +
-    '<div class="count" id="liveCount">0/0</div>' +
-    '<button class="btn primary" id="finishBtn" style="flex:1">Finish</button>' +
-    '</div>').firstChild;
-  document.body.appendChild(bar);
-  document.getElementById('finishBtn').onclick = finishWorkout;
+  if (!S.active) { var old = document.querySelector('.livebar'); if (old) old.remove(); return; }
+  barraViva('livebar', { clock: 'liveClock', count: 'liveCount', finish: 'finishBtn' }, finishWorkout);
   paintClock();
   tickClock();
 }
@@ -1142,40 +1218,7 @@ function tickClock() {
 function paintClock() {
   var el = document.getElementById('liveClock');
   if (!el || !S.active) { clearInterval(clockT); return; }
-  var txt, lbl, from = restSince();
-  if (from) {
-    var past = Math.max(0, Math.floor((Date.now() - from) / 1000));
-    txt = Math.floor(past / 60) + ':' + d2(past % 60); lbl = 'rest';
-    el.classList.add('rest');
-  } else {
-    var ms = Date.now() - new Date(S.active.startedAt).getTime();
-    var m = Math.floor(ms / 60000);
-    txt = Math.floor(m / 60) ? Math.floor(m / 60) + ':' + d2(m % 60) + ':' + d2(Math.floor(ms / 1000) % 60)
-                             : m + ':' + d2(Math.floor(ms / 1000) % 60);
-    lbl = 'time';
-    el.classList.remove('rest');
-  }
-  el.innerHTML = '<small>' + lbl + '</small>' + lcdHTML(txt);
-}
-
-/**
- * Da quando corre il recupero (ms), o 0. Non è uno stato a parte: si legge
- * dalle serie, così una pagina riaperta lo ritrova uguale. Corre dalla fine
- * dell'ultima serie fatta (`t1`) finché non parte una serie dopo (il primo
- * tocco della sua spunta). Dopo l'ultima serie in assoluto non corre:
- * lì si termina.
- */
-function restSince() {
-  var w = S.active;
-  if (!w || runningSet() || allDone()) return 0;
-  var end = 0, start = 0;
-  Object.keys(w.sets).forEach(function (k) {
-    w.sets[k].forEach(function (s) {
-      if (s.done && s.t1 > end) end = s.t1;
-      if (s.t0 > start) start = s.t0;
-    });
-  });
-  return end && start < end ? end : 0;
+  quadrante(el, S.active.startedAt, recuperoDa(S.active.sets));
 }
 
 function finishWorkout() {
@@ -1207,15 +1250,9 @@ function closeWorkout(w, r, now) {
   clearInterval(runT); runT = null;
 
   w.endedAt = new Date().toISOString();
-  // nello storico ci va SOLO quello che hai spuntato: le serie apparecchiate
-  // e mai confermate non sono accadute.
+  // nello storico ci va SOLO quello che hai spuntato (fatte)
   Object.keys(w.sets).forEach(function (k) {
-    w.sets[k] = w.sets[k].filter(function (s) { return s.done; })
-                         .map(function (s, i) {
-                           var o = { s: i + 1, kg: s.kg, reps: s.reps, target: s.target };
-                           if (s.t0) o.t0 = s.t0;     // orari della serie (dal 20/10): campi in più,
-                           if (s.t1) o.t1 = s.t1;     // un backup vecchio resta valido così com'è
-                           return o; });
+    w.sets[k] = fatte(w.sets[k], true);
     if (!w.sets[k].length) { delete w.sets[k]; delete w.modes[k]; delete w.kinds[k]; }
   });
   w.order = (w.order || []).filter(function (k) { return w.sets[k]; });
@@ -1356,7 +1393,7 @@ function setWhen(s, ends) {
 function viewRecords() {
   var st = analyze(S.history);
   if (!st.records.length) {
-    app.innerHTML = '<h1>Record</h1><div class="empty">' +
+    app.innerHTML = '<h1>Personal records</h1><div class="empty">' +
       'No records yet.<br>Records come from the gym workouts<br>you finish here, set by set.</div>';
     return;
   }
@@ -1374,7 +1411,7 @@ function viewRecords() {
 /* --- scheda / impostazioni ----------------------------------------------- */
 function viewSettings() {
   var p = S.plan || {};
-  var out = '<h1>Plan</h1>';
+  var out = '<h1>Gym plan</h1><p class="sub">The plan of the gym: what each day has, how it is measured, how to load a new one.</p>';
 
   if (S.plan) {
     out += '<div class="card">' +
@@ -1488,22 +1525,10 @@ function usePlan(res, p, nEx) {
     });
 }
 
-/** L'unica cosa che esce da questo telefono: il backup, a mano, chiesto da te. */
-function download(name, text) {
-  // dentro l'APK un <a download> non scarica niente: scrive il guscio (Download)
-  if (window.SchedaNative) return SchedaNative.saveFile(name, text);
-  var b = new Blob([text], { type: 'application/json' });
-  var u = URL.createObjectURL(b);
-  var a = document.createElement('a');
-  a.href = u; a.download = name;
-  document.body.appendChild(a); a.click();
-  setTimeout(function () { URL.revokeObjectURL(u); a.remove(); }, 1000);
-  return true;
-}
-
+/** L'unica cosa che esce da questo telefono: il backup, a mano, chiesto da te (Health.scarica, giorni.js). */
 function exportBackup() {
   var d = new Date();
-  var ok = download('scheda-backup-' + d.getFullYear() + d2(d.getMonth() + 1) + d2(d.getDate()) + '.json',
+  var ok = Health.scarica('scheda-backup-' + d.getFullYear() + d2(d.getMonth() + 1) + d2(d.getDate()) + '.json',
     JSON.stringify(S, null, 1));
   toast(ok ? 'Backup downloaded' : 'Backup NOT saved');
 }
@@ -1566,30 +1591,13 @@ function openSheet(workoutId) {
   });
 
   doc += '<p class="legend"><b>PR</b> personal record at that date · ' +
-    '<b style="color:#147a3d">+</b> better than the time before · ' +
-    '<b style="color:#b02626">−</b> worse. ' +
+    '<b class="s-up">+</b> better than the time before · ' +
+    '<b class="s-down">−</b> worse. ' +
     'The comparison uses the estimated one-rep max (Epley) when there is a load, ' +
     'reps or seconds when there is not.</p>';
   doc += '</div>';
 
-  // ATTENZIONE: niente h() qui. h() restituisce un div CONTENITORE, quindi il
-  // foglio nascerebbe già con un parentNode (il contenitore usa-e-getta) e non
-  // finirebbe mai nel body: i bottoni non esisterebbero e openSheet morirebbe.
-  var sheet = document.getElementById('sheet');
-  if (!sheet) {
-    sheet = document.createElement('div');
-    sheet.id = 'sheet';
-  }
-  sheet.innerHTML = '<div class="close noprint" style="margin-bottom:14px">' +
-    '<button class="btn primary small" id="doPrint">Save as PDF</button> ' +
-    '<button class="btn small ghost" id="closeSheet">Close</button></div>' + doc;
-  if (!sheet.parentNode) document.body.appendChild(sheet);
-  sheet.classList.add('on');
-  sheet.querySelector('#doPrint').onclick = function () {
-    // dentro l'APK window.print() non fa niente: stampa il guscio
-    if (window.SchedaNative) SchedaNative.print(); else window.print();
-  };
-  sheet.querySelector('#closeSheet').onclick = function () { sheet.classList.remove('on'); };
+  Health.foglio(doc);   // il foglio (#sheet) lo apre giorni.js, uguale per «Tutto in PDF»
 }
 
 function sheetWorkout(w, st, title) {
@@ -1630,11 +1638,23 @@ function sheetWorkout(w, st, title) {
 // 8. AVVIO — rotte, service worker, primo disegno
 // --------------------------------------------------------------------------
 
+/* L'ultima rotta disegnata e il ridisegno dell'avvio (misurato su un telefono vero): con l'app chiusa il tocco
+ * sulla notifica arriva PRIMA che il passato sia caricato; la sua pagina apre la finestrella, poi il primo disegno
+ * vero dell'avvio la chiudeva e riportava in cima. Ora quel ridisegno, sulla stessa rotta, tiene finestrella e scorrimento. */
+var ultima = null, ridisegno = false;
 function render() {
   var hash = location.hash || '#/giorni';
   var parts = hash.replace(/^#\//, '').split('/');
   var page = parts[0] || 'giorni';
-  Health.popClose();                             // cambi pagina: la finestrella non ti segue
+  var resta = ridisegno && hash === ultima, y = window.scrollY;
+  ridisegno = false;
+  if (!resta) Health.popClose();                 // cambi pagina: la finestrella non ti segue
+  try { disegna(hash, parts, page); } finally {
+    ultima = location.hash || '#/giorni';
+    if (resta) window.scrollTo(0, y);
+  }
+}
+function disegna(hash, parts, page) {
   // «indietro» torna al calendario solo dalla seduta aperta dal calendario
   var pg = Health.pages[page];
   if (!((page === 'storico' || page === 'sport') && parts[1]) && !(pg && pg.keepRet && pg.keepRet(parts)) && page !== 'giorni') Health.ret = null;
@@ -1709,6 +1729,7 @@ window.SchedaBack = function () {
   var parts = (location.hash || '#/giorni').replace(/^#\//, '').split('/');
   var page = parts[0] || 'giorni';
   if ((page === 'storico' || page === 'sport') && parts[1]) { go(Health.ret || '#/allenamenti'); return true; }
+  if (page === 'record') { go('#/allenamenti'); return true; }
   if (page === 'giorni') { if (Health.back()) { render(); return true; } return false; }
   // una pagina che sa dove sta il suo passo indietro (My workouts, mine.js)
   if (Health.pages[page] && Health.pages[page].back) { go(Health.pages[page].back(parts)); return true; }
@@ -1724,15 +1745,34 @@ function markNav(h) {
     b.classList.toggle('on', b.dataset.area === area);
   });
   document.body.classList.toggle('in-sport', area === 'sport');
+  document.body.setAttribute('data-page', pg.split('/')[0]);   // sul PC Giorni e Train si allargano (style.css)
+  // due parti: History = le sedute fatte e i record; Train = tutto il resto dello Sport
+  var sub = /^(allenamenti|record|storico|sport)$/.test(pg) || (pg === 'mine' && /^#\/mine\/s\//.test(location.hash)) || (pg === 'bici' && /^#\/bici\/./.test(location.hash)) ? 'history' : 'train';
   document.querySelectorAll('#subnav .subbtn').forEach(function (b) {
-    b.classList.toggle('on', b.dataset.go === h);
+    b.classList.toggle('on', b.dataset.sub === sub);
   });
 }
 
+/**
+ * Il piano di serie (plan.json dentro l'app). Entra se il telefono non ha
+ * piano, OPPURE se è un piano nuovo (`planId` diverso) più recente di quello
+ * che c'è (`importedAt`): così un aggiornamento dell'app porta la scheda nuova
+ *, ma una scheda caricata a mano dopo non viene schiacciata.
+ * Mai a metà allenamento: entra all'apertura dopo. Lo storico e i modi restano
+ * (vanno per NOME dell'esercizio, `exKey`); la rotazione riparte dal giorno 1
+ * (`S.planFrom`, letto da `nextDayN`).
+ */
+function pianoNuovo(cur, p) {
+  return !!(p && p.planId && cur.planId !== p.planId &&
+    String(p.importedAt || '') > String(cur.importedAt || ''));
+}
+
 function bootPlan() {
-  if (S.plan) return Promise.resolve();
   return fetch('plan.json').then(function (r) { return r.json(); }).then(function (p) {
-    S.plan = p; S.imgSource = 'files'; save();
+    if (!S.plan) { S.plan = p; S.imgSource = 'files'; save(); return; }
+    if (S.active || !pianoNuovo(S.plan, p)) return;
+    S.plan = p; S.imgSource = 'files'; S.planFrom = new Date().toISOString(); save();
+    setTimeout(function () { toast('New plan: ' + (p.level || p.program)); }, 600);
   }).catch(function () { /* nessun piano di serie: si carica a mano */ });
 }
 
@@ -1780,9 +1820,12 @@ Health.palestra = function () {
  * spunta disegnata, lo stesso cronometro e lo schermo acceso. Solo funzioni che non toccano `scheda.v1`.
  */
 Health.kit = {
-  CHECK: CHECK, lcdHTML: lcdHTML, num: num, secText: secText, nextSec: nextSec, clockOf: clockOf,
+  CHECK: CHECK, TICK: TICK, lcdHTML: lcdHTML, num: num, secText: secText, nextSec: nextSec, clockOf: clockOf,
   setText: setText, score: score, hasValue: hasValue, fmtTime: fmtTime, fmtDate: fmtDate, fmtShort: fmtShort,
-  fmtDur: fmtDur, toast: toast, awake: awake, d2: d2
+  fmtDur: fmtDur, toast: toast, awake: awake, d2: d2,
+  // il motore della serie in corso: lo stesso gesto, scritto una volta
+  corre: corre, tuttoFatto: tuttoFatto, recuperoDa: recuperoDa, chiudi: chiudi, tocco: tocco, tickBtn: tickBtn,
+  barraViva: barraViva, quadrante: quadrante, fatte: fatte
 };
 
 load();
@@ -1794,6 +1837,7 @@ if (!location.hash) history.replaceState(null, '', S.active ? '#/workout' : '#/g
 window.addEventListener('hashchange', render);
 Promise.all([bootPlan(), Health.load()]).then(function () {
   try { if (Health.adotta) Health.adotta(); } catch (e) {}   // Daylio dentro il deposito delle sostanze, una volta sola (sostanze.js)
+  ridisegno = true;                          // la notifica può aver già aperto la sua pagina: resta com'è (render)
   render();
   if (Health.evening) Health.evening();      // la notifica della sera (sostanze.js)
   // il primo disegno è fatto (passato + orologio dentro): le prove aspettano questo, non dei millisecondi

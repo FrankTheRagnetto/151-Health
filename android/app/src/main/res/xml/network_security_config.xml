@@ -1,10 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Health parla in rete solo con Zepp, solo cifrato (Rete.java): niente http in chiaro,
-     e si fida solo dei certificati di sistema, non di quelli aggiunti a mano sul telefono. -->
+     e si fida solo dei certificati di sistema, non di quelli aggiunti a mano sul telefono.
+     Un'eccezione sola (01/12/2026): la consegna della Box arriva UNA volta dal PC
+     via cavo (adb reverse) su http://127.0.0.1 (Rete.URL_CONSEGNA). La Box stessa è SFTP,
+     che questa regola non tocca: lì vale l'impronta consegnata (BoxFile). -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
 </network-security-config>

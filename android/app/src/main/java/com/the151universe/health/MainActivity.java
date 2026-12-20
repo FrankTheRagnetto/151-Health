@@ -15,6 +15,7 @@ import android.webkit.WebView;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebViewClient;
+import com.the151universe.health.box.BoxPlugin;
 import com.the151universe.health.zepp.Rete;
 import com.the151universe.health.zepp.SenzaRetePlugin;
 import com.the151universe.health.zepp.ZeppPlugin;
@@ -50,9 +51,11 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(ZeppPlugin.class);
+        registerPlugin(BoxPlugin.class);         // la Box: in rete solo dopo la consegna, solo verso l'host consegnato
         registerPlugin(SenzaRetePlugin.class);   // DOPO quello vero di Capacitor: ne prende il posto
         super.onCreate(savedInstanceState);
         getBridge().setWebViewClient(new MuroPagina(getBridge()));
+        getBridge().getWebView().setWebChromeClient(new FotoLeggibili(getBridge()));   // foto scelte leggibili
         getBridge().getWebView().addJavascriptInterface(new SchedaNative(), "SchedaNative");
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override

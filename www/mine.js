@@ -10,9 +10,11 @@
  * Cosa NON fa: non inventa né propone allenamenti; nessuna durata prevista
  * sullo schermo; la Scheda della palestra (app.js) resta com'è — qui non si
  * tocca `scheda.v1`, si prendono in prestito solo i suoi attrezzi puri
- * (`Health.kit`: −/+, cronometro, spunta disegnata, schermo acceso).
+ * (`Health.kit`: −/+, cronometro, spunta disegnata, schermo acceso, e il
+ * motore della serie in corsa — corre, tocco, chiudi, recuperoDa, quadrante —
+ * che lavora sulle serie che gli dai, mai sul deposito della palestra).
  *
- * Il gesto è quello della palestra (app.js, `tapTick`): la spunta ha due
+ * Il gesto è quello della palestra, con lo STESSO motore: la spunta ha due
  * tocchi, il primo fa partire la serie (`t0`), il secondo la dà per fatta
  * (`t1`); un terzo la rimette com'era. Una serie per volta: farne partire
  * un'altra chiude quella che correva. Negli esercizi a secondi la spunta è il
@@ -33,34 +35,34 @@
  * non lo tocca. Le foto hanno loading=lazy e la lista ne disegna 40 per volta.
  *
  * Pagine (#/mine/…): lista · w/<id> l'allenamento · add/<id> il catalogo ·
- * ex/<es>/<id> la scheda di un esercizio · run la seduta · s/<id> la seduta fatta.
+ * ex/<es>/<id> la scheda di un esercizio · run la seduta · s/<id> la seduta fatta ·
+ * stretch lo Stretching (stretch/run un passo alla volta). La lista sta in Sport › Train (#/home).
+ * In cima alla lista le routine incorporate, se l'app ne porta
+ * (`Health.routine`, un routine.js facoltativo: la versione pubblica non ne ha): di sola lettura, fuori dal deposito.
  * ========================================================================= */
 (function () {
 'use strict';
-var H = window.Health, esc = H.esc, d2 = H.d2;
+var H = window.Health, esc = H.esc;
 var KEY = 'health.mine.v1';
 var IMG = 'esercizi/img/';
 var S = null, broken = null;
+var TRAIN = '#/home';          // la lista di My workouts sta in Sport › Train
+var STRETCH = 'stretch';       // `wid` delle sedute di Stretching
 
 /* --- deposito -------------------------------------------------------------- */
 function blank() { return { v: 1, workouts: [], sessions: [], active: null }; }
 function load() {
-  var raw = null;
-  try { raw = localStorage.getItem(KEY); } catch (e) { raw = null; }
-  S = blank(); broken = null;
-  if (!raw) return;
-  try {
-    var o = JSON.parse(raw);
-    if (!o || o.v !== 1 || !Array.isArray(o.workouts) || !Array.isArray(o.sessions)) throw new Error('form');
-    S = o;
-    if (S.active === undefined) S.active = null;
-  } catch (e) { broken = raw; }
+  // l'illeggibile va da parte alla PRIMA scrittura (save), non all'apertura: finché non scrivi resta dov'è
+  var r = H.deposito(KEY, function (o) { return o.v === 1 && Array.isArray(o.workouts) && Array.isArray(o.sessions); }, blank);
+  S = r.d; broken = r.rotto;
+  if (S.active === undefined) S.active = null;
 }
 /** Scrive tutto; falso (e lo dice) se il telefono non ha più posto. */
 function save() {
   try {
     if (broken != null) { localStorage.setItem(KEY + '.broken', broken); broken = null; }
     localStorage.setItem(KEY, JSON.stringify(S));
+    if (H.sincro) H.sincro.segna(KEY);    // la Box (sincro.js)
     return true;
   } catch (e) {
     H.say('Your workouts could not be saved: the phone storage is full. Export everything from Settings and free some space.');
@@ -68,12 +70,20 @@ function save() {
   }
 }
 load();
+(H.ricarica = H.ricarica || {})[KEY] = load;   // dopo un arrivo dalla Box (sincro.js)
 
 function K() { return H.kit; }
-function wById(id) { for (var i = 0; i < S.workouts.length; i++) if (S.workouts[i].id === id) return S.workouts[i]; return null; }
+function home() { return H.routine && H.routine.home; }
+function wById(id) {
+  if (home() && id === home().id) return home();
+  for (var i = 0; i < S.workouts.length; i++) if (S.workouts[i].id === id) return S.workouts[i];
+  return null;
+}
 function sById(id) { for (var i = 0; i < S.sessions.length; i++) if (S.sessions[i].id === id) return S.sessions[i]; return null; }
 function go(h) { location.hash = h; }
 function photo(n) { return IMG + encodeURIComponent(n || ''); }
+/** La foto, o niente se l'esercizio non ne ha (Burpees di Home workout). */
+function pic(n, more) { return n ? '<img src="' + photo(n) + '" alt=""' + (more || '') + '>' : ''; }
 function mode(it) { return { load: !!it.load, unit: it.sec ? 'sec' : 'rip' }; }
 function plural(n, a, b) { return n + ' ' + (n === 1 ? a : b); }
 
@@ -145,16 +155,28 @@ function planText(it) {
 }
 
 /* ============================== la lista ===================================== */
+/** La lista sta in Sport › Train sotto la palestra: si disegna nel contenitore che le danno. */
 function viewList(app) {
-  var out = '<div id="mw"><h1>My workouts</h1><p class="sub">Your own workouts, from 873 exercises. Tick the sets as in the gym.</p>';
+  // prima la palestra a rotazione, poi gli allenamenti liberi
+  var out = '<div id="mw"><h2>Free workouts</h2>';
   if (S.active) {
     out += '<div class="card live" data-mw-live><div class="live-d">' + esc(S.active.name) + '</div>' +
       '<p class="sub">in progress, started at ' + K().fmtTime(S.active.startedAt) + '</p>' +
       '<div class="row"><button class="btn primary" data-act="resume">Resume</button>' +
       '<button class="btn danger" data-act="discard">Discard</button></div></div>';
   }
+  if (H.routine) {
+    var hl = lastOf(home().id), sl = lastOf(STRETCH);
+    out += '<div class="card daylist" data-mw-routine>' +
+      '<button class="dline" data-act="stretch" style="--c:var(--sport)"><span class="tx"><b>Stretching</b><small>' +
+        steps().length + ' steps, one at a time' + (sl ? ' · last done ' + K().fmtShort(sl.startedAt) : '') +
+        '</small></span><span class="vv">›</span></button>' +
+      '<button class="dline" data-act="open" data-w="' + esc(home().id) + '" style="--c:var(--sport)"><span class="tx"><b>' + esc(home().name) +
+        '</b><small>no equipment · ' + plural(home().items.length, 'exercise', 'exercises') +
+        (hl ? ' · last done ' + K().fmtShort(hl.startedAt) : '') + '</small></span><span class="vv">›</span></button></div>';
+  }
   if (!S.workouts.length) {
-    out += '<div class="empty">No workouts yet.<br>Make your first one.</div>';
+    out += '<div class="empty">No workouts of your own yet.<br>Make your first one.</div>';
   } else {
     out += '<div class="card daylist">' + S.workouts.map(function (w) {
       var last = lastOf(w.id);
@@ -173,6 +195,7 @@ function viewList(app) {
       }, true);
     },
     open: function (b) { go('#/mine/w/' + b.dataset.w); },
+    stretch: function () { go('#/mine/stretch'); },
     'new': function () {
       var n = S.workouts.length + 1, id = 'm' + Date.now();
       S.workouts.push({ id: id, name: 'Workout ' + n, made: new Date().toISOString(), items: [] });
@@ -198,7 +221,8 @@ function on(app, acts) {
 /* ============================ un allenamento ================================= */
 function viewWorkout(app, wid) {
   var w = wById(wid);
-  if (!w) { go('#/mine'); return; }
+  if (!w) { go(TRAIN); return; }
+  if (w.builtin) { viewBuiltin(app, w); return; }
   var out = '<div id="mw">' +
     '<label class="kick" for="mwname">Name</label>' +
     '<input id="mwname" class="find mw-name" type="text" maxlength="60" autocomplete="off" value="' + esc(w.name) + '">' +
@@ -263,7 +287,7 @@ function viewWorkout(app, wid) {
   on(app, {
     start: function () { start(w); },
     add: function () { go('#/mine/add/' + w.id); },
-    back: function () { go('#/mine'); },
+    back: function () { go(TRAIN); },
     mode: function (b) {
       var it = w.items[+b.dataset.i], m = b.dataset.m.split(':');
       it[m[0]] = m[1] === '1';
@@ -282,7 +306,7 @@ function viewWorkout(app, wid) {
     'delete': function () {
       H.ask('Delete the workout "' + w.name + '"?\nThe sessions you already did stay in your days.', 'Delete', function () {
         S.workouts = S.workouts.filter(function (x) { return x !== w; });
-        save(); go('#/mine'); K().toast('Workout deleted');
+        save(); go(TRAIN); K().toast('Workout deleted');
       }, true);
     }
   });
@@ -294,10 +318,145 @@ function viewWorkout(app, wid) {
   }
 }
 
+/* ===================== le routine incorporate (se ci sono) ================= */
+/** Home workout: si guarda e si fa partire; non si cambia (è fuori dal deposito). */
+function viewBuiltin(app, w) {
+  var out = '<div id="mw"><h1>' + esc(w.name) + '</h1><p class="sub">No equipment. Do it whenever you want, then your Stretching.</p>' +
+    '<button class="btn primary big" data-act="start">Start</button>';
+  w.items.forEach(function (it, i) {
+    out += '<div class="card mw-item ro"><div class="mw-ihead">' + pic(it.img[0], ' loading="lazy" width="64" height="64"') +
+      '<div class="tx"><b>' + (i + 1) + '. ' + esc(it.name) + '</b><small>' + esc(planText(it)) + '</small></div></div></div>';
+  });
+  out += '<button class="btn" data-act="stretch">Stretching</button><button class="btn ghost" data-act="back">Back</button></div>';
+  app.innerHTML = out;
+  on(app, {
+    start: function () { start(w); },
+    stretch: function () { go('#/mine/stretch'); },
+    back: function () { go(TRAIN); }
+  });
+}
+
+/* ===================== lo Stretching guidato ========================
+ * «I see one thing to do, I tick it, I see the next one», con le foto
+ * del movimento se ci sono e l'album di sottofondo; lo Stretching finito va nei
+ * giorni («that night I stretched»). I passi vengono da routine.js (sezioni,
+ * poi un passo finale `aware`). Il giro in corso sta in
+ * `health.stretch.run` (solo questo telefono, mai nella Box): l'app chiusa a
+ * metà riparte dal passo dov'era. Finito, diventa una seduta di My workouts
+ * (`wid` 'stretch'): un passo spuntato = una «serie» a secondi, dal momento in
+ * cui il passo è apparso alla spunta.
+ * ========================================================================== */
+var RUNKEY = 'health.stretch.run';
+function steps() {
+  var R = H.routine.stretching, out = [];
+  R.sections.forEach(function (sc) { sc.items.forEach(function (it) { out.push({ part: sc.title, name: it.name, ex: it.ex, img: it.img }); }); });
+  out.push({ part: R.aware.title, name: R.aware.title, ex: '', img: [], aware: R.aware.steps });
+  return out;
+}
+function runGet() {
+  try { var r = JSON.parse(localStorage.getItem(RUNKEY)); return r && r.startedAt && r.done ? r : null; } catch (e) { return null; }
+}
+function runPut(r) {
+  try { if (r) localStorage.setItem(RUNKEY, JSON.stringify(r)); else localStorage.removeItem(RUNKEY); return true; }
+  catch (e) { K().toast('The phone memory is full: the stretching cannot be saved'); return false; }
+}
+function amb() {
+  var A = H.routine.stretching.ambience;
+  return '<p class="sub">Ambience: <a class="mw-amb" href="' + esc(A.url) + '" target="_blank" rel="noopener">' + esc(A.name) + '</a></p>';
+}
+
+/** L'inizio: cosa c'è (le parti e i nomi), l'album, «Start» (o «Resume» se un giro è a metà). */
+function viewStretch(app) {
+  var R = H.routine.stretching, all = steps(), r = runGet(), last = lastOf(STRETCH);
+  var out = '<div id="mw"><h1>Stretching</h1>' + amb() +
+    '<p class="sub">' + all.length + ' steps, one at a time: do it, tick it, the next one comes.' +
+    (last ? ' Last done ' + K().fmtShort(last.startedAt) + '.' : '') + '</p>' +
+    (r ? '<button class="btn primary big" data-act="go">Resume · step ' + (r.i + 1) + ' of ' + all.length + '</button>' +
+         '<button class="btn ghost" data-act="over">Start over</button>'
+       : '<button class="btn primary big" data-act="go">Start</button>');
+  R.sections.forEach(function (sc) {
+    out += '<h2>' + esc(sc.title) + '</h2><div class="card daylist">' +
+      sc.items.map(function (it) {
+        return '<div class="dline mw-st"><span class="tx"><b>' + esc(it.name) + '</b></span>' +
+          (it.img.length ? pic(it.img[0], ' loading="lazy" width="44" height="44" class="mw-stpic"') : '') + '</div>';
+      }).join('') + '</div>';
+  });
+  out += '<h2>' + esc(R.aware.title) + '</h2><div class="card"><ol class="mw-aware">' +
+    R.aware.steps.map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') + '</ol></div>' +
+    '<button class="btn ghost" data-act="back">Back</button></div>';
+  app.innerHTML = out;
+  on(app, {
+    go: function () {
+      if (!runGet() && !runPut({ startedAt: new Date().toISOString(), i: 0, shownAt: Date.now(), done: [] })) return;
+      go('#/mine/stretch/run');
+    },
+    over: function () {
+      H.ask('Start the stretching over? The ticks of this round go away.', 'Start over', function () {
+        runPut(null); viewStretch(app);
+      }, true);
+    },
+    back: function () { go(TRAIN); }
+  });
+}
+
+/** Un passo alla volta: la parte, il nome grande, le foto, «Done» → il prossimo. */
+function viewStretchRun(app) {
+  var r = runGet(), all = steps();
+  if (!r) { location.replace('#/mine/stretch'); return; }
+  if (r.i >= all.length) r.i = all.length - 1;
+  var cur = all[r.i], ticked = r.done.filter(function (d) { return d.k === r.i; }).length > 0, last = r.i === all.length - 1;
+  K().awake(true);
+  var out = '<div id="mw" class="mw-guide"><div class="kick">' + esc(cur.part) + ' · ' + (r.i + 1) + ' of ' + all.length + '</div>' +
+    '<div class="mw-bar"><i style="width:' + Math.round(r.done.length / all.length * 100) + '%"></i></div>' +
+    '<h1 data-step="' + r.i + '">' + esc(cur.name) + '</h1>' +
+    (cur.img.length ? '<div class="mw-pics">' + cur.img.map(function (n) { return pic(n, ' width="200" height="200"'); }).join('') + '</div>' : '') +
+    (cur.aware ? '<div class="card"><ol class="mw-aware">' + cur.aware.map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') + '</ol></div>' : '') +
+    (ticked ? '<p class="sub mw-did">' + K().CHECK + ' done</p>' : '') +
+    '<button class="btn primary big" data-act="tick">' + (last ? 'Done · finish' : 'Done · next') + '</button>' +
+    '<div class="row"><button class="btn small ghost" data-act="prev"' + (r.i ? '' : ' disabled') + '>‹ Previous</button>' +
+    '<button class="btn small ghost" data-act="skip"' + (last ? ' disabled' : '') + '>Skip ›</button></div>' +
+    amb() + '<button class="btn ghost" data-act="end">Finish now</button></div>';
+  app.innerHTML = out;
+  function move(i) { r.i = i; r.shownAt = Date.now(); if (runPut(r)) viewStretchRun(app); window.scrollTo(0, 0); }
+  on(app, {
+    tick: function () {
+      if (!ticked) r.done.push({ k: r.i, t0: r.shownAt || Date.now(), t1: Date.now() });
+      if (navigator.vibrate) navigator.vibrate(8);
+      if (last) { runPut(r); stretchFinish(r); } else move(r.i + 1);
+    },
+    prev: function () { move(r.i - 1); },
+    skip: function () { move(r.i + 1); },
+    end: function () { stretchFinish(r); }
+  });
+}
+
+/** Finito: i passi spuntati diventano una seduta, che va nei giorni e in History. */
+function stretchFinish(r) {
+  var all = steps();
+  if (!r.done.length) {
+    H.ask('You have not ticked any step. Close and discard anyway?', 'Discard', function () {
+      runPut(null); K().awake(false); go(TRAIN);
+    }, true);
+    return;
+  }
+  var items = r.done.slice().sort(function (a, b) { return a.k - b.k; }).map(function (d) {
+    var st = all[d.k];
+    return { ex: st.ex, name: st.name, img: st.img, mus: st.part, eq: 'body only', load: false, sec: true,
+             sets: [{ s: 1, kg: 0, reps: Math.max(1, Math.round((d.t1 - d.t0) / 1000)), t0: d.t0, t1: d.t1 }] };
+  });
+  var A = { id: 's' + Date.now(), wid: STRETCH, name: 'Stretching', startedAt: r.startedAt, endedAt: new Date().toISOString(), items: items };
+  S.sessions.push(A);
+  S.sessions.sort(function (a, b) { return a.startedAt.localeCompare(b.startedAt); });
+  if (!save()) { S.sessions = S.sessions.filter(function (x) { return x !== A; }); return; }
+  runPut(null); K().awake(false);
+  go('#/mine/s/' + A.id);
+  setTimeout(function () { K().toast('Stretching saved: ' + items.length + ' of ' + all.length + ' steps'); }, 250);
+}
+
 /* ============================== il catalogo ================================== */
 function viewAdd(app, wid) {
   var w = wById(wid);
-  if (!w) { go('#/mine'); return; }
+  if (!w) { go(TRAIN); return; }
   if (!CAT) {
     app.innerHTML = '<div id="mw"><h1>Add exercise</h1><p class="sub" data-mw-loading>Opening the exercises…</p></div>';
     var here = location.hash;
@@ -373,7 +532,7 @@ function viewEx(app, exid, wid) {
     return;
   }
   var x = exById(exid);
-  if (!x) { go(w ? '#/mine/add/' + w.id : '#/mine'); return; }
+  if (!x) { go(w ? '#/mine/add/' + w.id : TRAIN); return; }
   var n = w ? w.items.filter(function (it) { return it.ex === x.id; }).length : 0;
   var fact = function (k, v) { return v ? '<div><span>' + k + '</span><b>' + esc(v) + '</b></div>' : ''; };
   app.innerHTML = '<div id="mw"><h1>' + esc(x.name) + '</h1>' +
@@ -391,7 +550,7 @@ function viewEx(app, exid, wid) {
       w.items.push(newItem(x));
       if (save()) { K().toast('Added: ' + x.name); go('#/mine/add/' + w.id); }
     },
-    back: function () { go(w ? '#/mine/add/' + w.id : '#/mine'); }
+    back: function () { go(w ? '#/mine/add/' + w.id : TRAIN); }
   });
 }
 
@@ -427,28 +586,13 @@ function mark(st, prev) {
   return a > b + 1e-9 ? ' up' : a < b - 1e-9 ? ' down' : '';
 }
 
+/* La seduta in corso usa il motore della palestra (Health.kit: corre, tocco, chiudi, recuperoDa, …):
+ * qui le serie di ogni voce, per indice, e «a tempo» = la voce a secondi. */
 var runT = null, clockT = null;
-function running() {
-  var A = S.active, r = null;
-  if (!A) return null;
-  A.items.forEach(function (it, k) { it.sets.forEach(function (s, i) { if (s.t0 && !s.done && !r) r = { k: k, i: i }; }); });
-  return r;
-}
-function allDone() { return S.active.items.every(function (it) { return it.sets.every(function (s) { return s.done; }); }); }
-function restSince() {
-  var A = S.active;
-  if (!A || running() || allDone()) return 0;
-  var end = 0, st = 0;
-  A.items.forEach(function (it) { it.sets.forEach(function (s) { if (s.done && s.t1 > end) end = s.t1; if (s.t0 > st) st = s.t0; }); });
-  return end && st < end ? end : 0;
-}
-
-function tickBtn(k, i, st) {
-  var run = st.t0 && !st.done;
-  return '<button class="tick" data-k="' + k + '" data-i="' + i + '" aria-label="' +
-    (st.done ? 'set done' : run ? 'finish the set' : 'start the set') + '">' + K().CHECK +
-    '<span class="tt">' + (run ? K().clockOf(Date.now() - st.t0) : '') + '</span></button>';
-}
+function liste() { return S.active.items.map(function (it) { return it.sets; }); }
+function aTempo(k) { return !!S.active.items[k].sec; }
+function running() { return S.active ? K().corre(liste()) : null; }
+function tickBtn(k, i, st) { return K().tickBtn(k, i, st); }
 function rowsHTML(k) {
   var it = S.active.items[k], m = mode(it), last = lastSets(it.ex), at = 'data-k="' + k + '"';
   return it.sets.map(function (st, i) {
@@ -463,7 +607,7 @@ function rowsHTML(k) {
 
 function viewRun(app) {
   var A = S.active;
-  if (!A) { go('#/mine'); return; }
+  if (!A) { go(TRAIN); return; }
   document.body.classList.add('workout-live');
   K().awake(true);
   var out = '<div id="mw"><h1>' + esc(A.name) + '</h1>' +
@@ -474,13 +618,13 @@ function viewRun(app) {
     var full = done === it.sets.length && done;
     out += '<div class="ex' + (full ? ' done' : '') + '" data-ex="' + k + '">' +
       '<button class="ex-head" data-act="toggle" data-k="' + k + '">' +
-        '<div class="ex-imgs"><img src="' + photo(it.img[0]) + '" alt=""><img src="' + photo(it.img[1]) + '" alt=""></div>' +
+        '<div class="ex-imgs">' + pic(it.img[0]) + pic(it.img[1]) + '</div>' +
         '<div class="ex-txt"><div class="nm">' + esc(it.name) + '</div>' +
           '<div class="sp"><b class="mus">' + esc(it.mus) + '</b> · ' + esc(planText(it)) + '</div></div>' +
         '<div class="ex-tick' + (full ? ' full' : '') + '">' + (done ? done + '/' + it.sets.length : '') + '</div>' +
       '</button>' +
       '<div class="ex-body hide" id="mwbody' + k + '">' +
-        '<div class="ex-big"><img src="' + photo(it.img[0]) + '" alt="" loading="lazy"><img src="' + photo(it.img[1]) + '" alt="" loading="lazy"></div>' +
+        (it.img[0] ? '<div class="ex-big">' + pic(it.img[0], ' loading="lazy"') + pic(it.img[1], ' loading="lazy"') + '</div>' : '') +
         (last ? '<div class="lastline"><span>Last time · ' + K().fmtShort(last.at) + '</span>' +
           esc(last.sets.map(function (s) { return K().setText(s, mode(last.it)); }).join('   ')) + '</div>'
               : '<div class="lastline"><span>First time</span>values from your workout — adjust them and tick</div>') +
@@ -547,11 +691,7 @@ function refresh(app, k) {
   t.classList.toggle('full', full); ex.classList.toggle('done', full);
   progress();
 }
-function finish(k, i, now) {
-  var it = S.active.items[k], st = it.sets[i];
-  st.done = true; st.t1 = now;
-  if (it.sec && st.t0) st.reps = Math.max(0, Math.round((now - st.t0) / 10) / 100);
-}
+function finish(k, i, now) { K().chiudi(S.active.items[k].sets[i], aTempo(k), now); }
 function bumpSet(app, k, i, f, dir) {
   var it = S.active.items[k], st = it.sets[i];
   if (f === 'reps' && it.sec && st.t0 && !st.done) finish(k, i, Date.now());
@@ -561,14 +701,7 @@ function bumpSet(app, k, i, f, dir) {
 }
 /** Ferma → parte. In corsa → fatta. Fatta → torna com'era. Come in palestra. */
 function tapTick(app, k, i) {
-  var st = S.active.items[k].sets[i], now = Date.now(), touched = [k];
-  if (st.done) { st.done = false; delete st.t0; delete st.t1; }
-  else if (st.t0) finish(k, i, now);
-  else {
-    var r = running();
-    if (r) { finish(r.k, r.i, now); if (touched.indexOf(r.k) < 0) touched.push(r.k); }
-    st.t0 = now; delete st.t1;
-  }
+  var st = S.active.items[k].sets[i], touched = K().tocco(liste(), k, i, Date.now(), aTempo);
   save();
   touched.forEach(function (x) { refresh(app, x); });
   paintClock();
@@ -597,14 +730,7 @@ function progress() {
 }
 /** Il quadrante in basso: da quanto ti alleni, e durante il recupero quanto ne hai fatto. */
 function liveBar() {
-  var old = document.querySelector('.livebar');
-  if (old) old.remove();
-  var d = document.createElement('div');
-  d.className = 'livebar mw-live';
-  d.innerHTML = '<button class="clock lcd" id="mwClock" aria-label="time"><small>time</small><span class="dg">0:00</span></button>' +
-    '<div class="count" id="mwCount">0/0</div><button class="btn primary" id="mwFinish" style="flex:1">Finish</button>';
-  document.body.appendChild(d);
-  d.querySelector('#mwFinish').onclick = finishRun;
+  K().barraViva('livebar mw-live', { clock: 'mwClock', count: 'mwCount', finish: 'mwFinish' }, finishRun);
   paintClock();
   clearInterval(clockT);
   clockT = setInterval(paintClock, 1000);
@@ -612,16 +738,7 @@ function liveBar() {
 function paintClock() {
   var el = document.getElementById('mwClock');
   if (!el || !S.active) { clearInterval(clockT); return; }
-  var txt, lbl, from = restSince(), p = K().d2 || d2;
-  if (from) {
-    var past = Math.max(0, Math.floor((Date.now() - from) / 1000));
-    txt = Math.floor(past / 60) + ':' + p(past % 60); lbl = 'rest'; el.classList.add('rest');
-  } else {
-    var ms = Date.now() - new Date(S.active.startedAt).getTime(), m = Math.floor(ms / 60000);
-    txt = Math.floor(m / 60) ? Math.floor(m / 60) + ':' + p(m % 60) + ':' + p(Math.floor(ms / 1000) % 60) : m + ':' + p(Math.floor(ms / 1000) % 60);
-    lbl = 'time'; el.classList.remove('rest');
-  }
-  el.innerHTML = '<small>' + lbl + '</small>' + K().lcdHTML(txt);
+  K().quadrante(el, S.active.startedAt, K().recuperoDa(liste()));
 }
 function endLive() {
   clearInterval(clockT); clearInterval(runT); runT = null;
@@ -635,7 +752,7 @@ function finishRun() {
   if (!done) {
     H.ask('You have not ticked any set. Close and discard anyway?', 'Discard', function () {
       if (S.active !== A) return;
-      S.active = null; save(); endLive(); go('#/mine');
+      S.active = null; save(); endLive(); go(TRAIN);
     }, true);
     return;
   }
@@ -643,14 +760,9 @@ function finishRun() {
     if (S.active !== A) return;
     if (r) finish(r.k, r.i, now);
     A.endedAt = new Date().toISOString();
-    // nel giorno va SOLO quello che hai spuntato
+    // nel giorno va SOLO quello che hai spuntato (fatte, come in palestra; qui senza `target`)
     A.items = A.items.map(function (it) {
-      it.sets = it.sets.filter(function (s) { return s.done; }).map(function (s, i) {
-        var o = { s: i + 1, kg: s.kg, reps: s.reps };
-        if (s.t0) o.t0 = s.t0;
-        if (s.t1) o.t1 = s.t1;
-        return o;
-      });
+      it.sets = K().fatte(it.sets, false);
       return it;
     }).filter(function (it) { return it.sets.length; });
     S.sessions.push(A);
@@ -671,15 +783,15 @@ function viewDone(app, sid) {
   var wt = H.watchFor ? H.watchFor(a, b) : null, tl = [], ends = [];
   s.items.forEach(function (it, k) { it.sets.forEach(function (x) { if (x.t1) { tl.push({ t0: x.t0, t1: x.t1, ex: k }); ends.push(x.t1); } }); });
   var out = '<div id="mw">' + (H.sessionNav ? H.sessionNav('#/mine/s/' + s.id) : '') +
-    '<h1>' + esc(s.name) + '</h1><p class="sub">My workout · ' + K().fmtDate(s.startedAt) + ' · ' + K().fmtTime(s.startedAt) + ' → ' +
+    '<h1>' + esc(s.name) + '</h1><p class="sub">' + (s.wid === STRETCH ? 'Stretching' : 'My workout') + ' · ' + K().fmtDate(s.startedAt) + ' · ' + K().fmtTime(s.startedAt) + ' → ' +
     K().fmtTime(s.endedAt || s.startedAt) + (b - a >= 60000 ? ' · ' + K().fmtDur(b - a) : '') + '</p>' +
     (wt ? H.watchCard(wt) : '') + '<div class="card tlcard" data-tl></div>';
   s.items.forEach(function (it) {
-    out += '<div class="card"><div class="mw-ihead"><img src="' + photo(it.img[0]) + '" alt="" loading="lazy" width="64" height="64">' +
+    out += '<div class="card"><div class="mw-ihead">' + pic(it.img[0], ' loading="lazy" width="64" height="64"') +
       '<div class="tx"><b>' + esc(it.name) + '</b><small>' + esc(it.mus) + '</small></div></div><div class="dtl">' +
       it.sets.map(function (x, i) {
         return '<div class="dtlrow"><span class="sn">' + (i + 1) + '</span><span class="lcd chip v-same">' + K().lcdHTML(K().setText(x, mode(it))) + '</span>' +
-          (x.t1 ? '<span class="when">' + (x.t0 && x.t0 < x.t1 ? H.hm(x.t0) + '–' : '') + H.hm(x.t1) + '</span>' : '<span></span>') + '</div>';
+          (x.t1 ? '<span class="when">' + (x.t0 && x.t0 < x.t1 ? H.ora(x.t0) + '–' : '') + H.ora(x.t1) + '</span>' : '<span></span>') + '</div>';
       }).join('') + '</div></div>';
   });
   out += '<button class="btn danger" data-act="del">Delete this session</button><button class="btn ghost" data-act="back">Back</button></div>';
@@ -705,6 +817,9 @@ function sedute() {
     var a = +new Date(s.startedAt), b = +new Date(s.endedAt || s.startedAt);
     var w = H.watchFor ? H.watchFor(a, b) : null, n = 0;
     s.items.forEach(function (it) { n += it.sets.length; });
+    if (s.wid === STRETCH) return { start: a, end: b, watch: w, kind: 'stretch', title: s.name,
+      sub: 'stretching · ' + K().fmtTime(s.startedAt) + ' · ' + plural(s.items.length, 'step', 'steps') + (w ? ' · ' + H.watchText(w) : ''),
+      value: b - a >= 60000 ? K().fmtDur(b - a) : '', tone: '', go: '#/mine/s/' + s.id };
     return { start: a, end: b, watch: w, kind: 'gym', title: s.name,
       sub: 'my workout · ' + K().fmtTime(s.startedAt) + ' · ' + plural(s.items.length, 'exercise', 'exercises') + ' · ' + plural(n, 'set', 'sets') +
         (w ? ' · ' + H.watchText(w) : ''),
@@ -726,14 +841,16 @@ H.page('mine', function (app, go_, parts) {
   else if (p === 'ex') viewEx(app, parts[2], parts[3]);
   else if (p === 'run') viewRun(app);
   else if (p === 's') viewDone(app, parts[2]);
-  else viewList(app);
+  else if (p === 'stretch' && H.routine) { if (parts[2] === 'run') viewStretchRun(app); else viewStretch(app); }
+  else location.replace(TRAIN);
 }, 'sport');
 /** «Indietro» del telefono: un passo su, dentro My workouts (app.js, SchedaBack). */
 H.pages.mine.back = function (parts) {
   var p = parts[1];
-  if (p === 'w' || p === 'run') return '#/mine';
+  if (p === 'stretch' && parts[2] === 'run') return '#/mine/stretch';
+  if (p === 'w' || p === 'run' || p === 'stretch') return TRAIN;
   if (p === 'add') return '#/mine/w/' + parts[2];
-  if (p === 'ex') return parts[3] ? '#/mine/add/' + parts[3] : '#/mine';
+  if (p === 'ex') return parts[3] ? '#/mine/add/' + parts[3] : TRAIN;
   if (p === 's') return H.ret || '#/allenamenti';
   return '#/home';
 };
@@ -742,8 +859,7 @@ H.pages.mine.keepRet = function (parts) { return parts[1] === 's' && !!parts[2];
 
 H.mine = {
   sedute: sedute,
-  catalog: catalog,
-  KEY: KEY,
+  list: function (el) { if (S) viewList(el); },
   /** Quanto c'è in un deposito (per «Ricarica da un file»). */
   counts: function (o) { return o ? plural((o.workouts || []).length, 'own workout', 'own workouts') + ' (' + plural((o.sessions || []).length, 'session', 'sessions') + ')' : ''; }
 };

@@ -39,9 +39,13 @@
 
   /* le zone */
   --sleep: #8b7cf6;
+  --sleep-light: rgba(139,124,246,.45);   /* le fasi dell'ipnogramma (sonno.js): sonno leggero */
+  --sleep-deep:  #5b4bd1;                 /* sonno profondo */
   --sub:   #2bc4b4;
   --wt:    #f39a4a;
   --sport: #1b8bf9;   /* lo sport: palestra e ogni allenamento dell'orologio, un colore solo */
+  --feel:  #e879a6;   /* come stai (feel.js) */
+  --food:  #a3d65c;   /* il cibo (cibo.js) */
 
   /* il verdetto (fissato: rosso peggio, verde meglio, oro record) */
   --up:        #35c46a;
@@ -144,7 +148,7 @@ button { font: inherit; color: inherit; cursor: pointer; align-items: normal; }
 .navbtn.on::before { background: var(--c); border-color: var(--c); opacity: 1; }
 body.workout-live #nav { display: none; }   /* durante l'allenamento: fuori dai piedi */
 
-/* --- dentro Sport, in alto: Palestra · Allenamenti · Record · Scheda ------ */
+/* --- dentro Sport, in alto: Train · History ----------------------- */
 #subnav { display: none; }
 body.in-sport #subnav {
   display: flex; position: sticky; top: 0; z-index: 30; gap: 4px;
@@ -152,6 +156,8 @@ body.in-sport #subnav {
   max-width: 640px; margin: 0 auto;
 }
 body.in-sport #app { padding-top: 8px; }
+/* Train comincia senza titolo: il titolo delle altre linguette parte alla stessa altezza */
+body.in-sport:not(.workout-live) #app > h1:first-child, body.in-sport:not(.workout-live) #app > #mw > h1:first-child { margin-top: 0; }
 body.workout-live #subnav { display: none; }
 body.workout-live #app { padding-top: calc(16px + var(--safe-t)); }
 .subbtn {
@@ -176,6 +182,7 @@ body.workout-live #app { padding-top: calc(16px + var(--safe-t)); }
    ⚠ «pr» è già una classe globale (righe dei record): qui il record è «rec». Il bordo spesso del giorno scelto sta
    FUORI (ombra), così dentro resta lo stesso spazio. */
 .cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.cal-x { aspect-ratio: 1 / 1; min-height: 44px; }   /* i buchi tengono la riga: sempre sei righe (giorni.js) */
 .cal-h { text-align: center; font-size: 12px; font-weight: 600; color: var(--print-dim); padding-bottom: 2px; }
 .cal-d {
   position: relative; aspect-ratio: 1 / 1; min-height: 44px; min-width: 0; border-radius: 9px;
@@ -267,6 +274,8 @@ h2.cal-day { margin-top: 22px; }
 .hyp { position: relative; height: 88px; margin: 6px 0 4px; }
 .hyp i { position: absolute; height: 20px; border-radius: 3px; }
 .hyp-t { display: flex; justify-content: space-between; font-size: 12px; color: var(--print-dim); }
+.hyp-none { display: flex; align-items: center; justify-content: center; }   /* notte senza fasi: alta uguale */
+.hyp-none .sub { margin: 0; }
 .phases { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px; font-size: 13px; color: var(--print-dim); }
 .phases b { display: block; font-size: 18px; color: var(--print); }
 .sl-nav { margin: 12px 0 0; }
@@ -290,8 +299,9 @@ h2.cal-day { margin-top: 22px; }
 
 /* --- il giorno: quattro riquadri, 2 × 2 ----------------------------------- */
 .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+/* altezza FISSA: un giorno pieno e uno vuoto hanno i riquadri alti uguale, la riga sotto non si sposta */
 .tile {
-  min-height: 112px; border-radius: 14px; background: var(--resin-2); border: 1px solid var(--edge);
+  height: 128px; overflow: hidden; border-radius: 14px; background: var(--resin-2); border: 1px solid var(--edge);
   padding: 12px 14px; text-align: left; color: var(--print);
   display: flex; flex-direction: column; justify-content: flex-start; gap: 4px; position: relative;
 }
@@ -400,8 +410,7 @@ h2.cal-day { margin-top: 22px; }
               text-transform: uppercase; letter-spacing: .04em; }
 .day .txt small { color: var(--print-dim); font-size: 13px; }
 .day.next { padding: 18px 16px; border-color: var(--accent); background: var(--resin-2); }
-.day.next .n { background: var(--accent-solid); color: #fff; }
-.day.next .n { width: 64px; height: 64px; flex-basis: 64px; font-size: 34px; }
+.day.next .n { background: var(--accent-solid); color: #fff; width: 64px; height: 64px; flex-basis: 64px; font-size: 34px; }
 .day.next .txt b { font-size: 26px; }
 .badge {
   font-family: var(--f-print); font-size: 13px; font-weight: 700; letter-spacing: .14em;
@@ -490,14 +499,14 @@ h2.cal-day { margin-top: 22px; }
 }
 .stp button:active { background: #27303a; }
 .stp .val {
-  display: flex; align-items: center; justify-content: center; min-width: 0;
+  display: flex; align-items: center; min-width: 0;
+  /* cifre a destra, come su ogni display vero: il cronometro che passa da
+     «0,9» a «1» non fa saltare il numero di lato */
+  justify-content: flex-end; padding-right: 8px;
   background: var(--resin); color: var(--print); border-radius: var(--r-lcd);
   font-family: var(--f-seg); font-weight: 700; font-size: 24px; overflow: hidden;
   cursor: pointer; user-select: none; transition: color .18s ease-out;
 }
-/* cifre a destra, come su ogni display vero: il cronometro che passa da
-   «0,9» a «1» non fa saltare il numero di lato */
-.stp .val { justify-content: flex-end; padding-right: 8px; }
 
 /* DUE contatori nella riga (chili + ripetizioni o secondi): in larghezza non
    c'è posto per due display leggibili E quattro tasti da pollice (misurato:
@@ -783,7 +792,6 @@ input[type=file] { display: none; }
 
 /* --- My workouts (mine.js) -----------------------------------------
    Niente flex gap (WebView 69): margini; il grid gap c'è. Bersagli >= 44 px. */
-.subbtn.sub-mine { line-height: 1.05; padding: 2px 2px; }
 #subnav .subbtn + .subbtn { margin-left: 0; }
 .mw-name { font-size: 20px; font-weight: 600; margin: 4px 0 12px; }
 .mw-item { padding: 12px; }
@@ -841,3 +849,169 @@ input[type=file] { display: none; }
 .mw-how { padding: 14px 14px 14px 34px; }
 .mw-how li { margin-bottom: 8px; line-height: 1.45; }
 .mw-how li:last-child { margin-bottom: 0; }
+/* --- le routine dell'utente (mine.js): Stretching e Home workout ------- */
+.mw-item.ro .mw-ihead { margin-bottom: 0; }
+/* lo Stretching guidato: un passo per schermo, la foto grande, «Done» sotto il pollice */
+.mw-st { cursor: default; }
+.mw-stpic { flex: 0 0 44px; width: 44px; height: 44px; border-radius: 8px; object-fit: cover; margin-left: 12px; background: var(--print); }
+.mw-bar { height: 6px; border-radius: 3px; background: var(--resin-2); margin: 8px 0 14px; overflow: hidden; }
+.mw-bar i { display: block; height: 100%; background: var(--sport); }
+.mw-guide h1 { font-size: 34px; margin: 0 0 14px; }
+.mw-pics { display: grid; grid-template-columns: 1fr 1fr; grid-gap: 8px; margin-bottom: 14px; }
+.mw-pics img { width: 100%; height: auto; border-radius: 12px; background: var(--print); }
+.mw-did { color: var(--up); font-weight: 600; }
+.mw-did svg { width: 16px; height: 16px; vertical-align: -3px; }
+.mw-guide .row { margin: 10px 0; }
+.mw-amb { color: var(--accent); font-weight: 600; text-decoration: underline; }
+.mw-aware { padding: 14px 14px 14px 34px; margin: 0; }
+.mw-aware li { margin-bottom: 8px; line-height: 1.45; }
+.mw-aware li:last-child { margin-bottom: 0; }
+.mw-item.ro .mw-ihead .tx small { text-transform: none; }
+
+/* --- How you feel (feel.js): lo stesso vestito dei quattro riquadri --- */
+.feel { margin-top: 10px; border-radius: 14px; background: var(--resin-2); border: 1px solid var(--edge);
+        padding: 12px 14px 14px; position: relative; --c: var(--feel); }
+.feel::before { content: ''; position: absolute; left: 14px; right: 14px; top: 0; height: 3px;
+                border-radius: 0 0 3px 3px; background: var(--c); opacity: .9; }
+.feel .tl { display: block; font-family: var(--f-print); font-size: 13px; font-weight: 700; letter-spacing: .1em;
+            text-transform: uppercase; color: var(--c); margin: 4px 0 4px; }
+.feel-r { display: grid; grid-template-columns: 64px 1fr 1fr 1fr; grid-gap: 6px; align-items: center; margin-top: 6px; }
+.feel-l { font-size: 13px; color: var(--print-dim); }
+.feel-b { min-height: 44px; border: 1px solid var(--edge); border-radius: 10px; background: var(--resin-3); color: var(--print); font-size: 15px;
+          display: flex; align-items: center; justify-content: center; padding: 0; }
+/* le icone: rosso il lato basso, giallo il mezzo, verde l'alto — sempre nel loro colore, accese al tocco */
+.feel-b .fi { width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; opacity: .75; }
+.feel-b .fi .f { fill: currentColor; stroke: none; }
+.feel-b.f1 { color: var(--down); } .feel-b.f2 { color: var(--pr); } .feel-b.f3 { color: var(--up); }
+.feel-b.on .fi { opacity: 1; }
+.feel-b:not(.on):active .fi { opacity: 1; }
+.feel-b.f1.on { background: rgba(224,96,96,.22); border-color: var(--down); }
+.feel-b.f2.on { background: rgba(240,180,41,.20); border-color: var(--pr); }
+.feel-b.f3.on { background: rgba(53,196,106,.22); border-color: var(--up); }
+.feel-b:disabled { opacity: .4; }
+
+/* --- sul PC -----------------------------
+   Da 900 px (il telefono non ci arriva): le zone in una colonna a sinistra, non in fondo;
+   Giorni, Train e Sonno in due colonne; ogni pagina larga uguale. */
+@media (min-width: 900px) {
+  /* la barra di scorrimento sempre al suo posto: una pagina lunga non sposta tutto di lato (la barra che «saltava») */
+  html { overflow-y: scroll; }
+  body { padding-left: 200px; }
+  body.workout-live { padding-left: 0; }
+  #nav { top: 0; right: auto; width: 200px; flex-direction: column; border-top: 0; border-right: 1px solid var(--edge);
+         padding: 28px 12px; }
+  .navbtn { flex: 0 0 auto; min-height: 48px; margin: 2px 0; padding: 0 12px 0 46px; text-align: left; border-radius: 10px; font-size: 15px; }
+  .navbtn::before { top: 50%; left: 14px; margin: -10px 0 0 0; }
+  .navbtn.on { background: var(--resin-2); }
+  /* UNA larghezza per tutte le pagine: passare da una zona o da una linguetta all'altra non cambia misura */
+  #app { max-width: 1120px; padding: 28px 36px 48px; }
+  body.in-sport #subnav { max-width: 1120px; padding: 16px 36px 8px; }
+  .days, .train, .pc2 { display: grid; grid-template-columns: minmax(0, 3fr) minmax(320px, 2fr); grid-gap: 36px; align-items: start; }
+  .days-day h2.cal-day { margin-top: 0; }
+  .pc2 > div > h2:first-child { margin-top: 0; }
+  .train-mine #mw h2:first-child { margin-top: 0; }
+  #toast { bottom: 32px; }
+}
+
+/* --- la cyclette (bici.js): programma a un tocco, i numeri da controllare --- */
+.bk .kick { display: block; margin: 4px 0 8px; }
+.bk-prog { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; grid-gap: 6px; margin-bottom: 14px; }
+.bk-p.on { background: var(--sport); border-color: var(--sport); color: var(--resin); font-weight: 700; }
+.bk-r { display: grid; grid-template-columns: 1fr 150px; grid-gap: 10px; align-items: center; margin-top: 8px; }
+.bk-r span { font-size: 15px; color: var(--print); }
+.bk-r small { color: var(--print-dim); }
+.bk-r .pop-num { margin-top: 0; min-height: 48px; font-size: 20px; }
+.bk-r.bk-rt { grid-template-columns: auto 1fr; }
+.bk-r .bk-t { font-size: 15px; text-align: left; padding: 0 8px; }
+.bk-foto { display: block; width: 100%; max-height: 240px; object-fit: contain; border-radius: 14px; background: #000; margin-bottom: 12px; }
+.bk-r.bk-vuoto .pop-num { border-color: var(--down); }
+/* la resistenza scelta: «− valore +» come l'ora della sera */
+.bk-liv .stp .val { justify-content: center; padding-right: 0; cursor: default; }
+
+/* ---: l'oggi intero sul telefono, i pasti, Food, la sera guidata --------------------------
+   Sotto i 900 px tutto il giorno scelto (quattro riquadri, come stai, pasti) sta sopra la barra in fondo senza
+   scorrere: caselle del mese alte 44, riquadri 84, come stai senza titolo. Misurato in px nel runner (sez. 37). */
+.day-h { display: flex; align-items: baseline; gap: 8px; }
+.day-h h2.cal-day { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ieri-b { flex: 0 0 auto; min-height: 36px; margin: -8px 0; padding: 0 10px; border-radius: 9px; border: 1px solid var(--pr);
+  background: rgba(240,180,41,.14); color: #ffd36b; font-family: var(--f-print); font-size: 13px; font-weight: 700; letter-spacing: .04em; }
+.meals { margin-top: 10px; border-radius: 14px; background: var(--resin-2); border: 1px solid var(--edge); position: relative;
+  padding: 2px 6px 2px 14px; display: flex; align-items: center; gap: 8px; --c: var(--food); }
+.meals::before { content: ''; position: absolute; left: 14px; right: 14px; top: 0; height: 3px; border-radius: 0 0 3px 3px; background: var(--c); opacity: .9; }
+.meals .tl { font-family: var(--f-print); font-size: 13px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--c); flex: 0 0 auto; width: auto; margin: 0; }
+.meals-s { flex: 1; min-width: 0; min-height: 44px; background: none; border: 0; padding: 0 4px; text-align: left; color: var(--print);
+  font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meals-s[disabled] { color: var(--print-dim); }
+.meals-add { flex: 0 0 auto; min-height: 44px; margin: 4px 0; padding: 0 14px; border-radius: 10px; border: 1px solid var(--food);
+  background: rgba(163,214,92,.12); color: var(--food); font-family: var(--f-print); font-size: 14px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.meals-add[disabled] { opacity: .35; }
+@media (max-width: 899px) {
+  /* misurato su un telefono da 384 × 853 px di pagina (barra in fondo a 760) e fatto stare anche su uno da 832: */
+  body[data-page="giorni"] #app { padding-top: calc(4px + var(--safe-t)); padding-bottom: calc(76px + var(--safe-b)); }
+  .cal-top { margin-bottom: 2px; align-items: center; }
+  .cal-top .kick { display: none; }
+  .cal-top h1 { font-size: 24px; }
+  .cal { gap: 2px; }
+  .days-cal .cal-d, .days-cal .cal-x { aspect-ratio: auto; height: 44px; }
+  .cal-h { padding-bottom: 0; line-height: 14px; }
+  h2.cal-day { margin: 6px 0 4px; }
+  .ieri-b { position: relative; margin: -12px 0 -6px; }
+  .ieri-b::after { content: ''; position: absolute; top: -4px; right: -2px; bottom: -4px; left: -2px; }   /* 44 px da toccare */
+  /* i riquadri bassi: nome e valore su una riga, il dettaglio sotto */
+  .tiles { gap: 5px; }
+  .tile { height: 52px; padding: 5px 12px 4px; border-radius: 12px; display: grid; grid-template-columns: minmax(0, 1fr) auto;
+          grid-template-rows: auto auto; column-gap: 8px; row-gap: 0; align-content: center; }
+  .tile .tl { font-size: 12px; margin-top: 2px; grid-column: 1; grid-row: 1; align-self: center; }
+  .tile .tv { font-size: 19px; grid-column: 2; grid-row: 1; text-align: right; }
+  .tile .tv.t-live { font-size: 15px; }
+  .tile small { -webkit-line-clamp: 1; font-size: 12px; grid-column: 1 / 3; grid-row: 2; }
+  /* come stai e i pasti: una scheda sola, le etichette in colonna */
+  .feel { margin-top: 5px; padding: 5px 10px 2px; border-radius: 12px 12px 0 0; border-bottom: 0; }
+  .feel .tl { margin: 4px 0 0; }
+  .feel-r { margin-top: 2px; }
+  .meals { margin-top: 0; border-radius: 0 0 12px 12px; border-top: 0; padding: 2px 6px 4px 10px; gap: 6px; }
+  .meals::before { display: none; }
+  .meals .tl { width: 64px; }
+  .meals-s { padding: 0; }
+  .meals-add { margin: 0; }
+}
+/* la sera guidata (sera.js) */
+.passo { display: flex; align-items: center; gap: 10px; margin: 22px 0 10px; color: var(--print); font-size: 17px; }
+.passo .pn { width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--edge); display: flex; align-items: center; justify-content: center;
+  font-size: 15px; color: var(--print-dim); flex: 0 0 auto; }
+.passo.ok .pn { background: var(--up); border-color: var(--up); color: var(--resin); }
+.ieri { display: flex; width: 100%; min-height: 52px; align-items: center; justify-content: space-between; margin: 8px 0 0; padding: 0 14px;
+  border-radius: 12px; border: 1px solid var(--pr); background: rgba(240,180,41,.12); color: #ffd36b; font-size: 15px; font-weight: 600; text-align: left; }
+.ieri span { font-size: 22px; }
+.sera-subs .subs { margin-bottom: 10px; }
+.sera-none { margin-top: 0; }
+.sera-none.on { border-color: var(--up); color: #7ee39f; }
+.sera-meals .daylist { padding: 0; margin-bottom: 10px; }
+.sera-done { margin-top: 26px; }
+.food-today { padding: 4px 14px 14px; }
+.food-today .btn { margin-bottom: 0; }
+.food-da { margin-top: 18px; }
+/* «+ Meal»: il pasto in cima, poi le cose da toccare */
+.mchips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; }
+.mchip { min-height: 44px; padding: 0 12px; border-radius: 22px; border: 1px solid var(--edge); background: var(--resin-3); color: var(--print-dim); font-size: 14px; }
+.mchip.on { background: rgba(163,214,92,.16); border-color: var(--food); color: var(--print); font-weight: 700; }
+.mnew { display: flex; gap: 8px; align-items: stretch; }
+.mnew .find { flex: 1; min-width: 0; margin: 0; }
+.mnew .btn { width: auto; margin: 0; padding: 0 18px; }
+.mpick { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.mp { min-width: 0; min-height: 60px; border-radius: 12px; border: 1px solid var(--edge); background: var(--resin); color: var(--print); text-align: left; padding: 8px 12px;
+  display: flex; flex-direction: column; justify-content: center; }
+.mp b { font-size: 15px; font-weight: 700; line-height: 1.2; }
+.mp small { font-size: 12px; color: var(--print-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mwhat { width: 100%; margin: 0 0 4px; }
+.ming .mi { display: grid; grid-template-columns: 96px 1fr 44px; gap: 6px; margin-bottom: 6px; }
+.ming input { min-height: 44px; border-radius: 10px; border: 1px solid var(--edge); background: var(--resin); color: var(--print); padding: 0 10px; font-size: 15px; min-width: 0; }
+.ming .lnk { min-height: 44px; }
+.ingr-t { margin-top: 22px; }
+.ingr { display: flex; flex-wrap: wrap; gap: 6px; }
+.ingr[hidden] { display: none; }
+.ichip { min-height: 44px; padding: 0 12px; border-radius: 22px; border: 1px solid var(--edge); background: var(--resin-2); color: var(--print); font-size: 14px; }
+.ichip small { color: var(--food); font-weight: 700; }
+.rcp-ing .arow .q { margin-left: auto; color: var(--print-dim); font-variant-numeric: tabular-nums; }
+.rcp-steps { padding-left: 22px; margin: 0; }
+.rcp-steps li { margin-bottom: 10px; line-height: 1.45; }

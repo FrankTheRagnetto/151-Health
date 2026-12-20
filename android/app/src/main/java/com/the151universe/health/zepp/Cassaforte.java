@@ -27,13 +27,17 @@ import javax.crypto.spec.GCMParameterSpec;
 public final class Cassaforte implements ZeppCloud.Deposito {
 
     private static final String KEYSTORE = "AndroidKeyStore";
-    private static final String ALIAS = "health-zepp";
-    private static final String FILE = "zepp-cassaforte";
-
+    private final String alias;
     private final SharedPreferences prefs;
 
     public Cassaforte(Context ctx) {
-        prefs = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE);
+        this(ctx, "health-zepp", "zepp-cassaforte");
+    }
+
+    /** Un'altra cassaforte, con la sua chiave e il suo file (la Box: «health-box»). */
+    public Cassaforte(Context ctx, String alias, String file) {
+        this.alias = alias;
+        prefs = ctx.getSharedPreferences(file, Context.MODE_PRIVATE);
     }
 
     @Override
@@ -75,13 +79,13 @@ public final class Cassaforte implements ZeppCloud.Deposito {
         prefs.edit().remove(chiave).commit();
     }
 
-    private static SecretKey chiave() throws Exception {
+    private SecretKey chiave() throws Exception {
         KeyStore ks = KeyStore.getInstance(KEYSTORE);
         ks.load(null);
-        KeyStore.Entry e = ks.getEntry(ALIAS, null);
+        KeyStore.Entry e = ks.getEntry(alias, null);
         if (e instanceof KeyStore.SecretKeyEntry) return ((KeyStore.SecretKeyEntry) e).getSecretKey();
         KeyGenerator g = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE);
-        g.init(new KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+        g.init(new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256)

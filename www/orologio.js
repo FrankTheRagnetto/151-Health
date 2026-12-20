@@ -41,6 +41,7 @@
 var H = window.Health;
 
 var DB = 'health-orologio', FINESTRA = 90, RIPASSO = 3, PAGINE_MAX = 60;
+var COSE = ['allenamenti', 'profilo', 'meta'];   // le «cose» che viaggiano (Esporta tutto, Box); 'compatto' no: si rifà
 var dbp = null;
 
 function apri() {
@@ -189,7 +190,7 @@ function unisci(storia) {
 function tutto() {
   return Promise.all([tutti('giorni'), tutti('cose')]).then(function (x) {
     var cose = {};
-    ['allenamenti', 'profilo', 'meta'].forEach(function (k) { if (x[1][k] !== undefined) cose[k] = x[1][k]; });
+    COSE.forEach(function (k) { if (x[1][k] !== undefined) cose[k] = x[1][k]; });
     return { v: 1, giorni: x[0], cose: cose };
   });
 }
@@ -202,7 +203,7 @@ function rimetti(o) {
       var t = db.transaction(['giorni', 'cose'], 'readwrite'), g = t.objectStore('giorni'), c = t.objectStore('cose');
       g.clear(); c.clear();
       Object.keys(o.giorni).forEach(function (k) { if (/^\d{4}-\d\d-\d\d$/.test(k)) g.put(o.giorni[k], k); });
-      ['allenamenti', 'profilo', 'meta'].forEach(function (k) { if (o.cose[k] !== undefined) c.put(o.cose[k], k); });
+      COSE.forEach(function (k) { if (o.cose[k] !== undefined) c.put(o.cose[k], k); });
       t.oncomplete = function () { res(); };
       t.onerror = function () { rej(t.error); };
       t.onabort = function () { rej(t.error || new Error('write cancelled')); };
@@ -210,8 +211,35 @@ function rimetti(o) {
   }).then(compatta);
 }
 
+/* --- la Box (sincro.js) ------------------------------------------
+ * Chi estrae mette il grezzo sulla Box diviso per mese; gli altri lo prendono e lo
+ * AGGIUNGONO sopra il loro (mai clear: un mese arrivato non toglie gli altri), poi
+ * compatta + unisci come dopo un'estrazione. */
+function perMese() {
+  return Promise.all([tutti('giorni'), tutti('cose')]).then(function (x) {
+    var mesi = {}, cose = {};
+    Object.keys(x[0]).sort().forEach(function (k) {
+      if (/^\d{4}-\d\d-\d\d$/.test(k)) (mesi[k.slice(0, 7)] = mesi[k.slice(0, 7)] || {})[k] = x[0][k];
+    });
+    COSE.forEach(function (k) { if (x[1][k] !== undefined) cose[k] = x[1][k]; });
+    return { mesi: mesi, cose: cose };
+  });
+}
+function aggiungi(giorni, cose) {
+  return apri().then(function (db) {
+    return new Promise(function (res, rej) {
+      var t = db.transaction(['giorni', 'cose'], 'readwrite'), g = t.objectStore('giorni'), c = t.objectStore('cose');
+      Object.keys(giorni || {}).forEach(function (k) { if (/^\d{4}-\d\d-\d\d$/.test(k)) g.put(giorni[k], k); });
+      if (cose) COSE.forEach(function (k) { if (cose[k] !== undefined) c.put(cose[k], k); });
+      t.oncomplete = function () { res(); };
+      t.onerror = function () { rej(t.error); };
+      t.onabort = function () { rej(t.error || new Error('write cancelled')); };
+    });
+  });
+}
+
 /* --- date ---------------------------------------------------------------- */
-function ymd(d) { return d.getFullYear() + '-' + H.d2(d.getMonth() + 1) + '-' + H.d2(d.getDate()); }
+var ymd = H.ymd;
 function piu(iso, n) {
   var d = new Date(iso + 'T12:00:00');
   d.setDate(d.getDate() + n);
@@ -386,16 +414,9 @@ function riepilogo() {
 }
 
 /* --- la sezione nelle Impostazioni -------------------------------------- */
-function quando(iso) {
-  var d = new Date(iso), oggi = ymd(new Date()), g = ymd(d);
-  var ora = H.d2(d.getHours()) + ':' + H.d2(d.getMinutes());
-  if (g === oggi) return 'today at ' + ora;
-  if (g === piu(oggi, -1)) return 'yesterday at ' + ora;
-  return d.getDate() + ' ' + H.MESI[d.getMonth()] + ' ' + d.getFullYear() + ' at ' + ora;
-}
+function quando(iso) { return H.quando(iso, true); }
 function giorno(iso) {
-  var d = new Date(iso + 'T12:00:00');
-  return d.getDate() + ' ' + H.MESI[d.getMonth()] + ' ' + d.getFullYear();
+  return H.dataCorta(iso);
 }
 function sulTelefono(r) {
   if (!r.giorni && !r.allenamenti) {
@@ -422,7 +443,12 @@ H.settings.push(function (box) {
   box.className = 'orologio';
   var Z = zepp();
   if (!Z) {
-    box.innerHTML = '<h2>Watch</h2><p class="sub">"Extract watch data" only works in the app on the phone.</p>';
+    // sul PC l'orologio arriva dalla Box: un login Zepp da qui chiuderebbe quello del telefono
+    box.innerHTML = H.sulPC() ?
+      '<h2>Watch</h2><p class="sub" data-solo-telefono>"Extract watch data" lives on the phone, not on this computer: ' +
+        'Zepp keeps one login per account, and a login from here would log the phone out. ' +
+        'This computer shows the watch data the phone puts on the Box.</p>' :
+      '<h2>Watch</h2><p class="sub">"Extract watch data" only works in the app on the phone.</p>';
     return;
   }
   var esc = H.esc;
@@ -471,6 +497,15 @@ H.settings.push(function (box) {
       };
       var ex = box.querySelector('[data-estrai]');
       if (ex) ex.onclick = function () {
+        // Zepp tiene UN token per account; se l'orologio lo estrae un altro apparecchio, prima si chiede
+        if (H.sincro && H.sincro.altroEstrae()) {
+          H.ask('Another of your devices extracts the watch data and puts it on the Box. Extracting here logs that one out of Zepp, ' +
+            'and from now on this device does it. Extract here?', 'Extract here', vai, true);
+          return;
+        }
+        vai();
+      };
+      function vai() {
         ex.disabled = true;
         ex.textContent = 'Downloading…';
         var pz = box.querySelector('[data-passo]'), barra = box.querySelector('[data-barra]'), txt = box.querySelector('[data-testo]');
@@ -483,12 +518,13 @@ H.settings.push(function (box) {
           txt.textContent = t + (tot > 1 ? ' (' + fatto + ' of ' + tot + ')' : '');
         }).then(function () {
           sveglio(false);
+          if (H.sincro) H.sincro.dopoEstrazione();     // sulla Box per gli altri apparecchi
           return disegna('Done: watch data updated.');
         }, function (e) {
           sveglio(false);
           return disegna(capisci(e), true);
         });
-      };
+      }
       var sc = box.querySelector('[data-scollega]');
       if (sc) sc.onclick = function () {
         H.ask('Disconnect Zepp? Email and password leave the keystore. Data already downloaded stays on the phone.', 'Disconnect', function () {
@@ -502,7 +538,6 @@ H.settings.push(function (box) {
   disegna();
 });
 
-H.orologio = { estrai: estrai, riepilogo: riepilogo, leggi: leggi, chiavi: chiavi,
-               unisci: unisci, compatta: compatta, tutto: tutto, rimetti: rimetti,
-               notte: notte, seduta: seduta, battito: battito };
+H.orologio = { chiavi: chiavi, unisci: unisci, compatta: compatta, tutto: tutto, rimetti: rimetti,
+               notte: notte, seduta: seduta, battito: battito, perMese: perMese, aggiungi: aggiungi };
 })();

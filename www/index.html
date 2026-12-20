@@ -17,18 +17,15 @@
 <body>
 <!--
 The 151 Health — la tua salute in un posto. Aspetto «Notte blu».
-Barra in fondo: Giorni, Sport, Sonno, Impostazioni. Sostanze e peso non sono
+Barra in fondo: Giorni, Sport, Food, Sonno, Impostazioni. Sostanze e peso non sono
 sezioni: sono riquadri del giorno. La palestra è uno sport: sta dentro Sport. Dentro Palestra, in alto, le quattro pagine
 della Scheda di sempre.
 -->
 
-<!-- dentro Sport: la palestra (la Scheda) e tutti gli allenamenti -->
+<!-- dentro Sport due parti: Train = palestra + My workouts; History = le sedute + i record -->
 <div id="subnav">
-  <button data-go="#/home"        class="subbtn">Gym</button>
-  <button data-go="#/mine"        class="subbtn sub-mine">My workouts</button>
-  <button data-go="#/allenamenti" class="subbtn">Workouts</button>
-  <button data-go="#/record"  class="subbtn">Records</button>
-  <button data-go="#/scheda"  class="subbtn">Plan</button>
+  <button data-go="#/home"        data-sub="train"   class="subbtn">Train</button>
+  <button data-go="#/allenamenti" data-sub="history" class="subbtn">History</button>
 </div>
 
 <div id="app" aria-live="polite"></div>
@@ -37,6 +34,7 @@ della Scheda di sempre.
 <nav id="nav">
   <button data-go="#/giorni" data-area="giorni"   class="navbtn" style="--c:var(--accent)">Days</button>
   <button data-go="#/home"   data-area="sport"    class="navbtn" style="--c:var(--sport)">Sport</button>
+  <button data-go="#/cibo"   data-area="cibo"     class="navbtn" style="--c:var(--food)">Food</button>
   <button data-go="#/sonno"    data-area="sonno"    class="navbtn" style="--c:var(--sleep)">Sleep</button>
   <button data-go="#/impostazioni" data-area="impostazioni" class="navbtn" style="--c:var(--print-dim)">Settings</button>
 </nav>
@@ -47,14 +45,21 @@ della Scheda di sempre.
 <script src="giorni.js"></script>
 <script src="sonno.js"></script>
 <script src="app.js"></script>
+<script src="sport-icone.js"></script>
 <script src="sport.js"></script>
 <script src="mine.js"></script>
+<script src="bici-lettore.js"></script>
+<script src="bici.js"></script>
 <script src="sostanze-catalogo.js"></script>
 <script src="sostanze.js"></script>
 <script src="peso.js"></script>
+<script src="feel.js"></script>
+<script src="cibo.js"></script>
+<script src="sera.js"></script>
 <script src="impostazioni.js"></script>
 <script src="sport-tipi.js"></script>
 <script src="orologio.js"></script>
 <script src="esporta.js"></script>
+<script src="sincro.js"></script>
 </body>
 </html>

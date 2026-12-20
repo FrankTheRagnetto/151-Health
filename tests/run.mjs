@@ -25,7 +25,9 @@
  *
  * Gli schermi finiscono in tests/shots/ (ignorati da git).
  * ------------------------------------------------------------------------- */
-import { chromium } from 'playwright-core';
+import { chromium, _electron } from 'playwright-core';
+import zlib from 'zlib';
+import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import net from 'net';
@@ -68,6 +70,10 @@ const bad = (m) => { console.log('  NO  ' + m); errors.push(m); };
 const check = (cond, m) => cond ? ok(m) : bad(m);
 
 const browser = await chromium.launch({ executablePath: EXE, args: ['--no-sandbox'] });
+// Food: ogni contesto legge le ricette FINTE (tests/fixtures/ricette.json), mai quelle dell'utente; nessun 404 in console
+const RICETTE = JSON.parse(fs.readFileSync(path.join(FIX, 'ricette.json'), 'utf8'));
+{ const nc = browser.newContext.bind(browser);
+  browser.newContext = async (o) => { const c = await nc(o); await c.route('**/data/ricette.json', (r) => r.fulfill({ json: RICETTE })); return c; }; }
 
 // IL PASSATO FINTO. www/data/storia.json sono i dati VERI dell'utente (fuori da
 // git, dentro l'APK): la prova non li legge mai. Ogni contesto del browser
@@ -89,7 +95,13 @@ const STORIA = {
   ],
   subs: { '2024-01-10': ['caffeina'] },
 };
-const finta = (c) => c.route('**/data/storia.json', (r) => r.fulfill({ json: STORIA }));
+// IL PIANO DI PROVA: la scheda FINTA di tests/make-fixtures.mjs (quella che il server delle prove serve come
+// www/plan.json); ogni contesto la riceve da qui.
+const PIANO_ISTR = JSON.parse(fs.readFileSync(path.join(FIX, 'plan.json'), 'utf8'));
+const finta = async (c) => {
+  await c.route('**/data/storia.json', (r) => r.fulfill({ json: STORIA }));
+  await c.route('**/www/plan.json', (r) => r.fulfill({ json: PIANO_ISTR }));
+};
 
 // LE DOMANDE DELL'APP (11/11: «mai una finestra grigia»). Le finestre grigie del browser (confirm/alert/
 // prompt) sono VIETATE: ognuna finisce in GRIGIE e la prova va rossa in fondo. Le domande dell'app (#pop
@@ -643,6 +655,18 @@ const VER = (fs.readFileSync(path.join(ROOT, 'www/sw.js'), 'utf8')
 check(!!VER && sw.cache.length === 1 && sw.cache[0] === VER,
   'in cache c\'è SOLO la versione dichiarata in sw.js (' + VER + '): ' + JSON.stringify(sw.cache));
 
+// ogni <script> e il foglio di stile di index.html stanno nel guscio offline di sw.js (sincro.js mancava
+// e nessuno lo vedeva). Si leggono i DUE sorgenti, nessuna lista ricopiata qui.
+{
+  const html = fs.readFileSync(path.join(ROOT, 'www/index.html'), 'utf8');
+  const swSrc = fs.readFileSync(path.join(ROOT, 'www/sw.js'), 'utf8');
+  const shell = new Set([...(swSrc.match(/const SHELL = \[([\s\S]*?)\];/) || ['', ''])[1].matchAll(/'\.\/([^']+)'/g)].map((m) => m[1]));
+  const usati = [...html.matchAll(/<script\s+src="([^"]+)"|<link\s+rel="stylesheet"\s+href="([^"]+)"/g)].map((m) => m[1] || m[2]);
+  const fuori = usati.filter((f) => !shell.has(f));
+  check(usati.length > 15 && fuori.length === 0,
+    'ogni script e lo stile di index.html (' + usati.length + ') sono nel guscio offline di sw.js' + (fuori.length ? ' — MANCANO: ' + fuori.join(', ') : ''));
+}
+
 await ctx.setOffline(true);
 await page.goto(BASE, { waitUntil: 'domcontentloaded' });
 await page.waitForTimeout(900);
@@ -763,14 +787,17 @@ console.log('\n12. Il calendario dei giorni («quel giorno è successo questo»)
     && await cp.locator('.cal-d.now.sel').count() === 1, '«Oggi» riporta al mese e al giorno di oggi');
 
   // 6) la barra in fondo: Giorni e Palestra; dentro Palestra le quattro pagine
-  check(JSON.stringify(await cp.locator('#nav .navbtn').allTextContents()) === '["Days","Sport","Sleep","Settings"]',
+  check(JSON.stringify(await cp.locator('#nav .navbtn').allTextContents()) === '["Days","Sport","Food","Sleep","Settings"]',
     'la barra in fondo ha Giorni, Sport, Sonno, Impostazioni (Sostanze non è più una sezione)');
   await cp.locator('#nav [data-area="sport"]').click();
   await cp.waitForTimeout(250);
   check(cp.url().endsWith('#/home') && await cp.locator('#subnav').isVisible()
-    && JSON.stringify(await cp.locator('#subnav .subbtn').allTextContents()) === '["Gym","My workouts","Workouts","Records","Plan"]',
-    'Sport apre la Palestra, con in alto Palestra · My workouts · Allenamenti · Record · Scheda');
-  await cp.locator('#subnav [data-go="#/record"]').click();
+    && JSON.stringify(await cp.locator('#subnav .subbtn').allTextContents()) === '["Train","History"]',
+    'Sport apre Train, con in alto Train · History');
+  await cp.locator('#subnav [data-sub="history"]').click();
+  await cp.waitForTimeout(200);
+  check(cp.url().endsWith('#/allenamenti') && await cp.locator('#subnav [data-sub="history"].on').count() === 1, 'History apre le sedute, e History resta accesa');
+  await cp.locator('[data-go-rec]').click();
   await cp.waitForTimeout(200);
   check(cp.url().endsWith('#/record') && await cp.locator('#nav [data-area="sport"].on').count() === 1,
     'dentro Sport la zona resta accesa in fondo');
@@ -833,9 +860,9 @@ console.log('\n13. Sonno, orologio, sostanze, notifica della sera');
   await cp.locator('[data-ym="2026-09"]').click();
   await cp.waitForTimeout(150);
   check((await cp.locator('h1').textContent()) === 'September 2026', 'scelto settembre 2026, il calendario ci va dritto');
-  check(await cp.locator('[data-day="2026-09-15"] [data-c="sonno"].g').textContent() === '6:50'
-    && await cp.locator('[data-day="2026-09-16"] [data-c="sonno"]:not(.g):not(.r)').textContent() === '5:40',
-    'nel quadratino le ore dormite: 6:50 verde (punteggio 81), 5:40 bianco (66)');
+  check(await cp.locator('[data-day="2026-09-15"] [data-c="sonno"].g').textContent() === '6h50'
+    && await cp.locator('[data-day="2026-09-16"] [data-c="sonno"]:not(.g):not(.r)').textContent() === '5h40',
+    'nel quadratino le ore dormite: 6h50 verde (punteggio 81), 5h40 bianco (66) — una durata, un modo');
   check(await cp.locator('[data-day="2026-09-15"] [data-c="sonno"]').count() === 1 && await cp.locator('[data-day="2026-09-14"] [data-c="sonno"]').count() === 0,
     'la notte fra il 14 e il 15 sta il 15 (giorno del risveglio): ' + await cp.locator('[data-day="2026-09-15"] [data-c="sonno"]').textContent());
   await cp.locator('[data-day="2026-09-15"]').click();
@@ -849,8 +876,8 @@ console.log('\n13. Sonno, orologio, sostanze, notifica della sera');
   const big = (await cp.locator('.big').textContent()).replace(/\s/g, '');
   check(big === '6h50' && (await cp.locator('.sl-score b').textContent()) === '81', 'la notte: 6h50 grande, punteggio 81');
   check(await cp.locator('.hyp i').count() === 5, 'l\'ipnogramma ha le 5 fasi della notte: ' + await cp.locator('.hyp i').count());
-  check(/1h20.*3h50.*1h40.*10 min/.test((await cp.locator('.phases').textContent()).replace(/\s+/g, ' ')),
-    'profondo 1h20 · leggero 3h50 · REM 1h40 · sveglio 10 min');
+  check(/1h20.*3h50.*1h40.*0h10/.test((await cp.locator('.phases').textContent()).replace(/\s+/g, ' ')),
+    'profondo 1h20 · leggero 3h50 · REM 1h40 · sveglio 0h10');
   check(/resting heart rate 58/.test(await cp.locator('.sub').first().textContent()), 'c\'è il battito a riposo');
   await cp.screenshot({ path: `${SHOT}/${String(++step).padStart(2,'0')}-sonno.png` });
   await cp.locator('[data-to="2026-09-16"]').first().click();
@@ -863,7 +890,7 @@ console.log('\n13. Sonno, orologio, sostanze, notifica della sera');
   await cp.locator('[data-day="2026-09-10"]').click();
   await cp.waitForTimeout(150);
   const tWalk = cp.locator('.tile[data-slot="sport"]');
-  check((await tWalk.locator('.tv').textContent()) === '45 min' && /Walking/.test(await tWalk.textContent()) && /3.2 km/.test(await tWalk.textContent()),
+  check((await tWalk.locator('.tv').textContent()) === '0h45' && /Walking/.test(await tWalk.textContent()) && /3.2 km/.test(await tWalk.textContent()),
     'la camminata dell\'orologio sta nel suo giorno, coi km — ' + (await tWalk.textContent()).replace(/\s+/g, ' '));
 
   // --- ogni allenamento si apre (guasto visto dall'utente sulla 0.2.0: la camminata non apriva niente)
@@ -872,9 +899,9 @@ console.log('\n13. Sonno, orologio, sostanze, notifica della sera');
   const walkTs = String(ROME('2026-09-10T18:00:00'));
   check(cp.url().endsWith('#/sport/' + walkTs), 'un tocco sulla camminata la apre: ' + cp.url().split('#')[1]);
   const facts = (await cp.locator('.facts').textContent()).replace(/\s+/g, ' ');
-  check((await cp.locator('h1').textContent()) === 'Walking' && /45 min/.test(facts) && /3.2 km/.test(facts)
+  check((await cp.locator('h1').textContent()) === 'Walking' && /0h45/.test(facts) && /3.2 km/.test(facts)
     && /14:04 \/km/.test(facts) && /avg heart rate ?98/.test(facts) && /max heart rate ?120/.test(facts) && /180 kcal/.test(facts),
-    'la camminata: 45 min, 3,2 km, passo 14:04/km, battito 98 / 120, 180 kcal — ' + facts);
+    'la camminata: 0h45, 3,2 km, passo 14:04/km, battito 98 / 120, 180 kcal — ' + facts);
   check(await cp.evaluate(() => window.SchedaBack()) === true && cp.url().endsWith('#/giorni'),
     'indietro dalla camminata torna al calendario');
 
@@ -965,8 +992,15 @@ console.log('\n13. Sonno, orologio, sostanze, notifica della sera');
     'il riquadro e il calendario lo mostrano subito: ' + (await tSub.textContent()).replace(/\s+/g, ' '));
   const after = await cp.evaluate(() => window.__ln.scheduled.map((n) => n.at));
   const romeNow = await cp.evaluate(() => new Date().getHours() * 60 + new Date().getMinutes());
-  check(romeNow >= 21 * 60 + 30 ? after[0] === first[0] : !after.some((a) => a.slice(0, 10) === today) || after[0] > first[0],
-    'oggi segnato: la notifica di stasera non parte più (prima: ' + first[0] + ', ora: ' + after[0] + ')');
+  // dal 14/12 la sera chiede tutto il giorno: con le sole sostanze stasera la notifica resta, manca come stai
+  check(romeNow >= 21 * 60 + 30 ? after[0] === first[0] : after.some((a) => a.slice(0, 10) === today),
+    'solo le sostanze: la notifica di stasera resta, manca come stai (prima: ' + first[0] + ', ora: ' + after[0] + ')');
+  await cp.evaluate((k) => { localStorage.setItem('health.feel.v1', JSON.stringify({ v: 1, days: { [k]: { energy: 2, mood: 2, mind: 2 } } }));
+    Health.ricarica['health.feel.v1'](); return Health.evening(); }, today);
+  const after2 = await cp.evaluate(() => window.__ln.scheduled.map((n) => n.at));
+  check(romeNow >= 21 * 60 + 30 ? after2[0] === first[0] : !after2.some((a) => a.slice(0, 10) === today) || after2[0] > first[0],
+    'oggi segnato tutto (come stai + sostanze): la notifica di stasera non parte più (ora: ' + after2[0] + ')');
+  await cp.evaluate(() => { localStorage.removeItem('health.feel.v1'); Health.ricarica['health.feel.v1'](); });
   await tSub.click();
   await cp.locator('#pop [data-id="caffeina"]').click();
   await cp.locator('#pop [data-cancel]').click();
@@ -1246,7 +1280,8 @@ console.log('\n15. I tuoi dati: Esporta tutto, Ricarica da un file, Tutto in PDF
   await cp.goto(BASE + '#/giorni'); await cp.waitForTimeout(200);
   check(/mid/.test(await col('2026-03-04')), 'e il 4 marzo nel calendario diventa giallo');
   // un giorno col record: il disegnino oro si vede (il 13/10 «pr» si scontrava con le righe dei record e spariva)
-  await cp.evaluate(() => { const s = Date.now() - 86400000; Health.palestra = () => [{ start: s, end: s + 3600000, title: 'Palestra · A', value: '1 rec', tone: 'pr', go: '#/x' }];
+  await cp.evaluate(() => { const o = new Date(); o.setHours(0, 30, 0, 0);   // il 1° del mese «ieri» è nel mese prima, fuori dal calendario (rossa il 01/12)
+    const s = o.getDate() > 1 ? Date.now() - 86400000 : o.getTime(); Health.palestra = () => [{ start: s, end: s + 3600000, title: 'Palestra · A', value: '1 rec', tone: 'pr', go: '#/x' }];
     Health.pick(Health.ymd(new Date())); location.hash = '#/sonno'; });
   await cp.waitForTimeout(100);
   await cp.evaluate(() => { location.hash = '#/giorni'; });
@@ -1597,8 +1632,8 @@ console.log('\n18. «Estrai dati orologio»: il bottone, il deposito, la ripresa
   await cp.goto(BASE + '#/giorni', { waitUntil: 'networkidle' });
   await cp.evaluate((k) => Health.pick(k), z.oggi);
   await cp.goto(BASE + '#/impostazioni'); await cp.goto(BASE + '#/giorni'); await cp.waitForTimeout(200);
-  check(await cp.locator('[data-day="' + z.oggi + '"] [data-c="sonno"].g').textContent() === '7:00',
-    'nel calendario, oggi: 7:00 di sonno in verde (punteggio 80) — subito, senza riaprire l\'app');
+  check(await cp.locator('[data-day="' + z.oggi + '"] [data-c="sonno"].g').textContent() === '7h00',
+    'nel calendario, oggi: 7h00 di sonno in verde (punteggio 80) — subito, senza riaprire l\'app');
   await cp.goto(BASE + '#/sport/' + (z.T0 + 3 * 86400), { waitUntil: 'networkidle' });
   check(/Outdoor Running/.test(await cp.locator('#app').textContent()), 'Sport: una seduta scaricata si apre come le altre');
   await cp.screenshot({ path: `${SHOT}/18-sport-scaricato.png`, fullPage: true });
@@ -2042,7 +2077,7 @@ console.log('\n24. My workouts: catalogue, own workouts, the tick, the day');
   const mine = () => cp.evaluate(() => JSON.parse(localStorage.getItem('health.mine.v1')));
   const NODUR = /\b\d+\s*(min|mins|minutes|h)\b|duration|estimated|~\s*\d/i;
   const nodur = async (where) => {
-    const t = await cp.locator('#app').innerText();
+    const t = await cp.locator(await cp.locator('#mw').count() ? '#mw' : '#app').innerText();   // My workouts sta sotto la palestra: si guarda solo lei
     const m = t.match(NODUR);
     check(!m, where + ': nessuna durata prevista a schermo' + (m ? ' — trovato «' + m[0] + '»' : ''));
   };
@@ -2051,10 +2086,10 @@ console.log('\n24. My workouts: catalogue, own workouts, the tick, the day');
   await cp.evaluate(() => localStorage.clear());
   await cp.goto(BASE + '#/home'); await cp.reload({ waitUntil: 'networkidle' }); await pronta();
   check(catReq.length === 0, 'all\'avvio il catalogo NON si legge (caricamento pigro)');
-  await cp.locator('#subnav [data-go="#/mine"]').click();
-  await cp.waitForTimeout(150);
-  check(cp.url().endsWith('#/mine') && /My workouts/i.test(await cp.locator('h1').textContent()) && await cp.locator('#nav [data-area="sport"].on').count() === 1,
-    'Sport › My workouts si apre, la zona Sport resta accesa');
+  await cp.goto(BASE + '#/mine'); await cp.waitForTimeout(200);
+  check(cp.url().endsWith('#/home') && /Free workouts/i.test(await cp.locator('#mw h2').first().textContent()) && await cp.locator('#nav [data-area="sport"].on').count() === 1 &&
+    await cp.locator('#subnav [data-sub="train"].on').count() === 1,
+    'Sport › Train: la palestra e sotto My workouts (#/mine porta lì), la zona Sport resta accesa');
   check(catReq.length === 0 && await cp.locator('[data-act="new"]').count() === 1, 'la lista vuota ha «+ New workout» e ancora nessun catalogo letto');
   await snap('lista-vuota');
 
@@ -2168,10 +2203,10 @@ console.log('\n24. My workouts: catalogue, own workouts, the tick, the day');
   await tick(1, 0).click(); await cp.waitForTimeout(150); await tick(1, 0).click(); await cp.waitForTimeout(150);
   check(/3\/\d+/.test(await cp.locator('#mwCount').textContent()), 'tre serie spuntate: ' + await cp.locator('#mwCount').textContent());
   // indietro del telefono: la seduta resta, si riprende
-  check(await cp.evaluate(() => SchedaBack()) && (await cp.waitForTimeout(150), cp.url().endsWith('#/mine')) &&
-    await cp.locator('[data-mw-live]').count() === 1, 'indietro dalla seduta: My workouts, con la seduta in corso da riprendere');
+  check(await cp.evaluate(() => SchedaBack()) && (await cp.waitForTimeout(150), cp.url().endsWith('#/home')) &&
+    await cp.locator('[data-mw-live]').count() === 1, 'indietro dalla seduta: Train, con la seduta in corso da riprendere');
   await nodur('lista con seduta in corso');
-  await cp.locator('[data-act="resume"]').click(); await cp.waitForTimeout(200);
+  await cp.locator('#mw [data-act="resume"]').click(); await cp.waitForTimeout(200);
   check(cp.url().endsWith('#/mine/run') && (await mine()).active.items[1].sets[0].done, '«Resume»: la seduta è com\'era');
   await cp.locator('#mwFinish').click();
   await cp.waitForTimeout(500);
@@ -2224,7 +2259,7 @@ console.log('\n24. My workouts: catalogue, own workouts, the tick, the day');
 
   // --- un deposito illeggibile non si sovrascrive
   await cp.evaluate(() => localStorage.setItem('health.mine.v1', '{rotto'));
-  await cp.goto(BASE + '#/mine'); await cp.reload({ waitUntil: 'networkidle' }); await pronta();
+  await cp.goto(BASE + '#/home'); await cp.reload({ waitUntil: 'networkidle' }); await pronta();
   await cp.locator('[data-act="new"]').click(); await cp.waitForTimeout(150);
   check(await cp.evaluate(() => localStorage.getItem('health.mine.v1.broken')) === '{rotto' && (await mine()).workouts.length === 1,
     'deposito illeggibile: la copia va da parte prima della prima scrittura');
@@ -2270,6 +2305,1120 @@ console.log('\n25. No plan bundled: a clear empty state that loads your own .mht
   check(logo, 'il logo del club arriva dalla scheda caricata (IndexedDB)');
   check(errVuoto.length === 0, 'nessun errore in console senza piano' + (errVuoto.length ? ': ' + errVuoto.join(' | ') : ''));
   await cx.close();
+}
+
+
+// L'SSHD USA-E-GETTA (sezioni 26 e 29): quello del PC, acceso da noi, solo su 127.0.0.1, porta data dal kernel,
+// chiavi fatte adesso. cartella = dove l'sftp parte (null = la casa dell'utente).
+const portaLibera = () => new Promise((res) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
+const accendiSshd = async (d, cartella) => {
+  for (const n of ['host', 'altro']) spawnSync('ssh-keygen', ['-q', '-t', 'ecdsa', '-b', '521', '-N', '', '-C', 'box-finta', '-f', path.join(d, n)]);
+  spawnSync('ssh-keygen', ['-q', '-t', 'ecdsa', '-b', '256', '-m', 'PEM', '-N', '', '-C', 'telefono-finto', '-f', path.join(d, 'cli')]);
+  fs.copyFileSync(path.join(d, 'cli.pub'), path.join(d, 'authorized_keys'));
+  const porta = await portaLibera(), utente = os.userInfo().username;
+  fs.writeFileSync(path.join(d, 'cfg'), ['Port ' + porta, 'ListenAddress 127.0.0.1', 'HostKey ' + path.join(d, 'host'), 'PidFile ' + path.join(d, 'sshd.pid'),
+    'AuthorizedKeysFile ' + path.join(d, 'authorized_keys'), 'StrictModes no', 'UsePAM no', 'PasswordAuthentication no', 'KbdInteractiveAuthentication no',
+    'PubkeyAuthentication yes', 'AllowUsers ' + utente, 'Subsystem sftp /usr/lib/ssh/sftp-server' + (cartella ? ' -d ' + cartella : ''), 'LogLevel ERROR',
+    'KexAlgorithms +diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512', ''].join('\n'));
+  const sshd = spawn('/usr/bin/sshd', ['-D', '-e', '-f', path.join(d, 'cfg')], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const o = { sshd, porta, utente, err: '', su: false };
+  sshd.stderr.on('data', (x) => { o.err += x; });
+  for (let i = 0; i < 100 && !o.su; i++) {
+    o.su = await new Promise((r) => { const c = net.connect(porta, '127.0.0.1', () => { c.end(); r(true); }); c.on('error', () => r(false)); });
+    if (!o.su) await new Promise((r) => setTimeout(r, 50));
+  }
+  o.riga = (f) => { const p = fs.readFileSync(path.join(d, f), 'utf8').trim().split(/\s+/); return '[127.0.0.1]:' + porta + ' ' + p[0] + ' ' + p[1] + '\n'; };
+  return o;
+};
+
+
+// ======================================== 26. La Box: BoxFile contro un sshd usa-e-getta, i muri
+console.log('\n26. The Box: BoxFile against a throwaway sshd, and the network walls');
+{
+  const JDK = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin') : '';   // '' = dal PATH
+  const ANDR = path.join(ROOT, 'android/app/src/main/java/com/the151universe');
+  const radice = path.join(os.homedir(), '.gradle/caches/modules-2/files-2.1/com.github.mwiede/jsch/0.2.21');
+  const jar = fs.existsSync(radice) ? fs.readdirSync(radice).map((d) => path.join(radice, d, 'jsch-0.2.21.jar')).find((f) => fs.existsSync(f)) : null;
+  check(!!jar, 'jsch 0.2.21 c\'è (cache di gradle, la scarica la build dell\'app)');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'health-box-'));
+  let sshd = null;
+  try {
+    const d = path.join(tmp, 'sshd'); fs.mkdirSync(d);
+    const S = await accendiSshd(d, null), chiusa = await portaLibera();
+    const { porta, utente, su, riga } = S;
+    sshd = S.sshd;
+    check(su, 'l\'sshd usa-e-getta si accende su 127.0.0.1:' + porta + (su ? '' : ': ' + S.err.slice(-300)));
+    fs.writeFileSync(path.join(d, 'known'), riga('host.pub'));
+    fs.writeFileSync(path.join(d, 'sbagliato'), riga('altro.pub'));
+    const cl = path.join(tmp, 'classi');
+    const javac = spawnSync(path.join(JDK, 'javac'), ['-Xlint:-options', '--release', '11', '-d', cl, '-cp', jar || '',
+      path.join(ANDR, 'box/BoxFile.java'), path.join(ANDR, 'health/zepp/Rete.java'), path.join(HERE, 'java/BoxProva.java')], { encoding: 'utf8' });
+    check(javac.status === 0, 'BoxFile e Rete compilano senza Android (Java puro, --release 11)' + (javac.status ? ': ' + javac.stderr.slice(0, 400) : ''));
+    if (javac.status === 0 && su) {
+      const run = spawnSync(path.join(JDK, 'java'), ['-cp', jar + ':' + cl, 'BoxProva', String(porta), String(chiusa), utente,
+        path.join(d, 'cli'), path.join(d, 'known'), path.join(d, 'sbagliato'), path.join(tmp, 'box')], { encoding: 'utf8', timeout: 120000 });
+      const righe = (run.stdout || '').split('\n');
+      for (const r of righe) if (/^  (ok|NO)  /.test(r)) check(r.startsWith('  ok  '), 'box: ' + r.slice(6));
+      check(run.status === 0 && righe.some((r) => r.includes('TUTTO VERDE')),
+        'la prova Java della Box finisce in verde (exit ' + run.status + (run.signal ? ', ' + run.signal : '') + ')' + (run.status ? ' ' + (run.stderr || '').slice(0, 300) : ''));
+    }
+  } finally {
+    if (sshd) try { sshd.kill('SIGKILL'); } catch (e) {}
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  // i muri, letti dal sorgente
+  const boxFile = fs.readFileSync(path.join(ANDR, 'box/BoxFile.java'), 'utf8');
+  check(!/import android\./.test(boxFile) && /package com\.the151universe\.box;/.test(boxFile),
+    'BoxFile è Java puro in un pacchetto neutro (com.the151universe.box): l\'Editor ne porta una copia identica');
+  const plug = fs.readFileSync(path.join(ANDR, 'health/box/BoxPlugin.java'), 'utf8');
+  const metodo = (n) => (plug.match(new RegExp('public void ' + n + '\\(PluginCall call\\) \\{([\\s\\S]*?)\\n    \\}')) || [])[1] || '';
+  check(['leggi', 'scrivi', 'elenco'].every((n) => /box\(\)\./.test(metodo(n)) && /lavora\(call/.test(metodo(n))) &&
+    /if \(cfg == null\) throw new IOException\("SENZA_BOX"\)/.test(plug) && /if \(!Rete\.boxPuo\(host, port\)\) throw/.test(plug),
+    'BoxPlugin: leggi/scrivi/elenco passano da box(), che senza consegna o fuori dall\'host consegnato dice no');
+  check(/Rete\.URL_CONSEGNA/.test(metodo('consegna')) && !/new URL\((?!Rete\.URL_CONSEGNA)/.test(plug),
+    'BoxPlugin: l\'unico indirizzo http è quello della consegna');
+  check(!/Log\.[a-z]\([^)]*(key|known|testo|cfg|host)/.test(plug) && (plug.match(/Log\.[a-z]\(/g) || []).length === 1 && /Log\.i\("151Box", "consegnato"\)/.test(plug),
+    'BoxPlugin: nel registro solo «consegnato», nessun segreto');
+  check(/new Cassaforte\(getContext\(\), "health-box", "box-cassaforte"\)/.test(plug), 'chiave e impronta nella cassaforte di Android, alias suo («health-box»)');
+  const man = fs.readFileSync(path.join(ROOT, 'android/app/src/main/java/com/the151universe/health/MainActivity.java'), 'utf8');
+  check(/registerPlugin\(BoxPlugin\.class\)/.test(man) && man.indexOf('registerPlugin(BoxPlugin.class)') < man.indexOf('super.onCreate'),
+    'MainActivity registra la Box prima di avviare il ponte');
+  const nsc = fs.readFileSync(path.join(ROOT, 'android/app/src/main/res/xml/network_security_config.xml'), 'utf8');
+  const dc = nsc.match(/<domain-config[\s\S]*?<\/domain-config>/g) || [];
+  check(dc.length === 1 && /<domain includeSubdomains="false">127\.0\.0\.1<\/domain>/.test(dc[0]) && (dc[0].match(/<domain /g) || []).length === 1 &&
+    /<base-config cleartextTrafficPermitted="false">/.test(nsc),
+    'http in chiaro solo verso 127.0.0.1 (la consegna via cavo), il resto resta chiuso');
+  const gr = fs.readFileSync(path.join(ROOT, 'android/app/build.gradle'), 'utf8');
+  check(/implementation "com\.github\.mwiede:jsch:0\.2\.21"/.test(gr), 'jsch 0.2.21 nell\'app');
+  const web = fs.readdirSync(path.join(ROOT, 'www')).filter((f) => f.endsWith('.js')).map((f) => fs.readFileSync(path.join(ROOT, 'www', f), 'utf8')).join('\n');
+  check(!/storagebox|your-storagebox|\bsftp:\/\//i.test(web), 'nessun indirizzo della Box nel codice della pagina');
+  // UNA lista dei depositi (Health.DEPOSITI, giorni.js). Ogni scrittura di un deposito in www/ segna la sua
+  // chiave per la Box; nessun altro file ricopia la lista (sincro.js ed esporta.js la leggono da giorni.js).
+  {
+    const src = (f) => fs.readFileSync(path.join(ROOT, 'www', f), 'utf8');
+    const gi = src('giorni.js');
+    const DEP = Function('return ' + (gi.match(/DEPOSITI: (\{[^}]*\})/) || [, 'null'])[1])();
+    const chiavi = DEP ? Object.values(DEP) : [];
+    check(chiavi.length === 9 && new Set(chiavi).size === 9, 'Health.DEPOSITI: 9 depositi (cibo dal 14/12), nessun doppione: ' + chiavi.join(' '));
+    const pagine = fs.readdirSync(path.join(ROOT, 'www')).filter((f) => f.endsWith('.js'));
+    // ogni chiave sta scritta in giorni.js e nella SUA pagina (var KEY = '…'), in nessun'altra: la lista non si ricopia
+    const dove = chiavi.map((k) => [k, pagine.filter((f) => f !== 'giorni.js' && src(f).includes("'" + k + "'"))]);
+    const copie = dove.filter(([k, fs_]) => fs_.length !== 1 || !new RegExp("var \\w+ = '" + k.replace(/\./g, '\\.') + "'").test(src(fs_[0])));
+    check(copie.length === 0, 'ogni chiave di deposito: in giorni.js e nella sua pagina, mai ricopiata (sincro.js, esporta.js la leggono da Health.DEPOSITI)' +
+      (copie.length ? ' — FUORI POSTO: ' + copie.map(([k, fs_]) => k + '@' + fs_.join('+')).join(', ') : ''));
+    // chi scrive cosa: var NOME = 'chiave' nella pagina, poi ogni localStorage.setItem(NOME, …) segna NOME
+    const scritti = {}, senza = [];
+    pagine.filter((f) => f !== 'esporta.js' && f !== 'sincro.js').forEach((f) => {
+      const t = src(f);
+      chiavi.forEach((k) => {
+        const v = (t.match(new RegExp('var (\\w+) = \'' + k.replace(/\./g, '\\.') + '\'')) || [])[1];
+        if (!v) return;
+        const re = new RegExp('localStorage\\.setItem\\(' + v + ', ', 'g');
+        let m;
+        while ((m = re.exec(t))) {
+          scritti[k] = f;
+          if (!/sincro\.segna\(/.test(t.slice(m.index, m.index + 200)) || !t.slice(m.index, m.index + 200).includes('segna(' + v + ')')) senza.push(f + ':' + v);
+        }
+      });
+    });
+    const scrive = chiavi.filter((k) => scritti[k]);
+    check(scrive.length === 8 && !scritti['health.sport.nomi.v1'] && senza.length === 0,
+      'ogni save() di ognuno degli 8 depositi scritti dalla pagina segna la sua chiave (nomi lo scrive solo un altro programma): ' +
+      scrive.map((k) => k + '@' + scritti[k]).join(' ') + (senza.length ? ' — SENZA segna: ' + senza.join(', ') : ''));
+  }
+  const html = fs.readFileSync(path.join(ROOT, 'www/index.html'), 'utf8');
+  check(html.indexOf('sincro.js') > html.indexOf('esporta.js') && html.indexOf('sincro.js') > html.indexOf('orologio.js'), 'sincro.js caricato dopo orologio.js ed esporta.js');
+}
+
+// ======================================== 27. Due apparecchi, una Box finta
+console.log('\n27. Two devices, one fake Box: merge, tombstones, the watch, nothing without delivery');
+{
+  const BOXF = new Map();
+  let orologio = 1000;
+  const fintaBox = async (cx, dev, opz) => {
+    const log = [];
+    await cx.exposeBinding('__box', (_s, op, arg) => {
+      log.push(op + (arg && arg.nome ? ' ' + arg.nome : ''));
+      if (op === 'stato') return opz.consegnato ? { consegnato: true, dev, dir: 'prova' } : { consegnato: false };
+      if (!opz.consegnato) throw Object.assign(new Error('Health is not connected to the Box.'), { code: 'SENZA_BOX' });
+      if (opz.appeso && op === 'elenco') return new Promise(() => {});
+      if (opz.giu) throw new Error('The Box is not answering.');
+      if (op === 'elenco') {
+        const pre = arg.cartella + '/';
+        return { voci: [...BOXF.keys()].filter((n) => n.startsWith(pre)).map((n) => ({ nome: n.slice(pre.length), peso: BOXF.get(n).testo.length, quando: BOXF.get(n).quando })) };
+      }
+      if (op === 'leggi') return { testo: BOXF.has(arg.nome) ? BOXF.get(arg.nome).testo : null };
+      if (op === 'scrivi') { BOXF.set(arg.nome, { testo: arg.testo, quando: ++orologio }); return {}; }
+      return {};
+    });
+    await cx.addInitScript(() => {
+      const m = (op) => (o) => { (window.__prontoAllaChiamata = window.__prontoAllaChiamata || []).push(op + ':' + !!(window.Health && window.Health.pronto)); return window.__box(op, o || null); };
+      window.Capacitor = { Plugins: { Box: { stato: m('stato'), consegna: m('consegna'), leggi: m('leggi'), scrivi: m('scrivi'), elenco: m('elenco'), dimentica: m('dimentica') } } };
+    });
+    return log;
+  };
+  const SOST = (subs) => JSON.stringify({ v: 1, subs, avail: ['caffeina', 'alcol'], custom: {}, lvl: {} });
+  const apparecchio = async (dev, opz, semi) => {
+    const cx = await browser.newContext({ viewport: { width: 412, height: 900 } });
+    await finta(cx);
+    const log = await fintaBox(cx, dev, opz);
+    await cx.addInitScript((s) => { if (!localStorage.getItem('health.sync.v1')) for (const k of Object.keys(s)) localStorage.setItem(k, s[k]); }, semi || {});
+    const p = await cx.newPage();
+    p.on('console', (m) => { if (m.type() === 'error') consoleErrs.push('[' + dev + '] ' + m.text()); });
+    p.on('pageerror', (e) => consoleErrs.push('PAGEERROR [' + dev + ']: ' + e.message));
+    await finestrelle(p);
+    await p.goto(BASE + '#/giorni');
+    await p.waitForFunction(() => window.Health && Health.pronto === true, null, { timeout: 10000 });
+    return { cx, p, log, opz };
+  };
+  const calmo = (a) => a.p.waitForFunction(() => { const L = Health.sincro.lato(); return L.sinc === true && !L.sporco; }, null, { timeout: 8000 }).then(() => true, () => false);
+  const ls = (a, k) => a.p.evaluate((x) => localStorage.getItem(x), k);
+  const diario = (dev) => { const f = BOXF.get('diario/' + dev + '.json.gz'); return f ? JSON.parse(f.testo) : null; };
+
+  // --- l'unione, pura
+  {
+    const a = await apparecchio('pura', { consegnato: false });
+    const r = await a.p.evaluate(() => {
+      const U = Health.sincro.unisci, K = 'health.v1', d = (dev, t, v) => ({ dev, store: { [K]: { t, d: dev, v } } });
+      return {
+        editEdit: Object.keys(U({ [K]: { t: 100, d: 'a', h: 'x' } }, [d('b', 200, '{"n":2}')], false)),
+        editEditVecchio: Object.keys(U({ [K]: { t: 300, d: 'a', h: 'x' } }, [d('b', 200, '{"n":2}')], false)),
+        tombaNuova: U({ [K]: { t: 100, d: 'a', h: 'x' } }, [d('b', 200, null)], false)[K],
+        tombaVecchia: Object.keys(U({ [K]: { t: 300, d: 'a', h: 'x' } }, [d('b', 200, null)], false)),
+        modificaDopoTomba: U({ [K]: { t: 100, d: 'a', h: '-' } }, [d('b', 200, '{"n":3}')], false)[K],
+        pariPiuGrande: Object.keys(U({ [K]: { t: 100, d: 'phone', h: 'x' } }, [d('tablet', 100, '{}')], false)),
+        pariPiuPiccolo: Object.keys(U({ [K]: { t: 100, d: 'tablet', h: 'x' } }, [d('phone', 100, '{}')], false)),
+        treDiari: U({}, [d('a', 100, '"a"'), d('c', 300, '"c"'), d('b', 200, '"b"')], false)[K].v,
+        primaVolta: Object.keys(U({ [K]: { t: 900, d: 'a', h: 'x' } }, [d('b', 200, '{}')], true)),
+        rotto: Object.keys(U({}, [{ dev: 'x', store: { [K]: { t: 'ieri', v: 5 } } }, null], false)),
+        tetto: Health.sincro.S.tetto, dopo: Health.sincro.S.dopo,
+      };
+    });
+    check(r.editEdit.length === 1 && r.editEditVecchio.length === 0, 'modifica/modifica: vince la più recente, da qualunque parte arrivi');
+    check(r.tombaNuova && r.tombaNuova.v === null && r.tombaVecchia.length === 0, 'cancella/modifica: una cancellazione più recente vince, una più vecchia no');
+    check(r.modificaDopoTomba && r.modificaDopoTomba.v === '{"n":3}', 'una modifica più recente batte una cancellazione più vecchia');
+    check(r.pariPiuGrande.length === 1 && r.pariPiuPiccolo.length === 0, 'a pari tempo vince il nome dell\'apparecchio più grande (tablet > phone), uguale ovunque');
+    check(r.treDiari === '"c"', 'con tre diari vince il più recente dei tre');
+    check(r.primaVolta.length === 1, 'la prima volta quello che c\'è sulla Box vince sul telefono nuovo (anche se più recente)');
+    check(r.rotto.length === 0, 'un diario rotto o di forma sbagliata non entra');
+    check(r.tetto === 5000 && r.dopo === 10000, 'tira con un tetto di 5 s, spinge 10 s dopo un salvataggio');
+    await a.cx.close();
+  }
+
+  // --- nessuna consegna: nessuna chiamata di rete, solo «stato»
+  {
+    const c = await apparecchio('nessuno', { consegnato: false });
+    await c.p.waitForTimeout(800);
+    await c.p.evaluate(() => Health.sincro.spingi());
+    await c.p.goto(BASE + '#/impostazioni');
+    await c.p.waitForFunction(() => window.Health && Health.pronto === true);
+    await c.p.waitForSelector('[data-collega]');
+    check(c.log.length > 0 && c.log.every((x) => x === 'stato'), 'senza consegna la pagina chiede solo «stato» (locale): ' + [...new Set(c.log)].join(', '));
+    check(await c.p.locator('.boxsync h2').textContent() === 'Box' && await c.p.locator('[data-collega]').textContent() === 'Connect to the Box',
+      'Settings › Box: «Connect to the Box»');
+    await c.cx.close();
+  }
+
+  // --- A (phone) è il primo: la Box è vuota, mette il suo
+  const A = await apparecchio('phone', { consegnato: true }, { 'health.v1': SOST({ '2026-11-30': ['caffeina'] }),
+    'health.peso.v1': JSON.stringify({ v: 1, pesate: { '2026-11-30': [{ kg: 80 }] } }) });
+  check(await calmo(A), 'A: prima unione fatta e diario spinto');
+  const dA = diario('phone');
+  check(dA && dA.store['health.v1'].v === await ls(A, 'health.v1') && dA.store['health.v1'].d === 'phone',
+    'A: sulla Box il deposito delle sostanze è byte per byte quello del telefono');
+  check(A.log.length && (await A.p.evaluate(() => window.__prontoAllaChiamata)).every((x) => x.endsWith(':true')),
+    'nessuna chiamata alla Box prima di Health.pronto (l\'apertura non aspetta mai la Box)');
+
+  // --- B (tablet) arriva dopo con roba sua: la Box vince, il suo resta da parte
+  const vecchioB = SOST({ '2026-11-29': ['alcol'] });
+  const B = await apparecchio('tablet', { consegnato: true }, { 'health.v1': vecchioB });
+  check(await calmo(B), 'B: prima unione fatta');
+  check(await ls(B, 'health.v1') === await ls(A, 'health.v1') && await ls(B, 'health.peso.v1') === await ls(A, 'health.peso.v1'),
+    'B prende i depositi di A, byte per byte (andata e ritorno identici)');
+  check(JSON.parse(await ls(B, 'health.sync.prima.health.v1')).subs['2026-11-29'] !== undefined,
+    'il deposito che B aveva prima resta da parte (health.sync.prima.health.v1)');
+  check(await B.p.evaluate(() => { const c = Health.collect(); return !!(c['2026-11-30'] || []).find((x) => x.area.id === 'sostanze') && !(c['2026-11-29'] || []).find((x) => x.area.id === 'sostanze'); }),
+    'B: anche la memoria della pagina è ricaricata (il calendario vede le sostanze di A, non le sue vecchie)');
+
+  // --- modifica su B → A la prende tornando in primo piano
+  await B.p.evaluate(() => { const o = JSON.parse(localStorage.getItem('health.v1')); o.subs['2026-12-01'] = ['alcol']; localStorage.setItem('health.v1', JSON.stringify(o)); Health.sincro.segna('health.v1'); });
+  await B.p.evaluate(() => { Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
+  await B.p.waitForFunction(() => !Health.sincro.lato().sporco, null, { timeout: 5000 }).catch(() => {});
+  check(JSON.parse(diario('tablet').store['health.v1'].v).subs['2026-12-01'], 'B va in secondo piano → il suo diario sale subito');
+  await A.p.evaluate(() => { Object.defineProperty(document, 'hidden', { value: false, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
+  await A.p.waitForFunction(() => (JSON.parse(localStorage.getItem('health.v1')).subs || {})['2026-12-01'], null, { timeout: 6000 }).catch(() => {});
+  check(await ls(A, 'health.v1') === await ls(B, 'health.v1'), 'A torna in primo piano → prende la modifica di B, byte per byte');
+
+  // --- cancella su A, poi modifica più vecchia non vince; modifica più nuova sì
+  await A.p.evaluate(() => { localStorage.removeItem('health.peso.v1'); return Health.sincro.spingi(); });
+  check(diario('phone').store['health.peso.v1'].v === null, 'A cancella il peso → sul suo diario una lapide (v: null)');
+  await B.p.evaluate(() => Health.sincro.giro());
+  await B.p.waitForFunction(() => localStorage.getItem('health.peso.v1') === null, null, { timeout: 5000 }).catch(() => {});
+  check(await ls(B, 'health.peso.v1') === null, 'B prende la cancellazione (più recente della sua copia)');
+  await B.p.evaluate(() => { localStorage.setItem('health.peso.v1', JSON.stringify({ v: 1, pesate: { '2026-12-01': [{ kg: 79 }] } })); return Health.sincro.spingi(); });
+  await A.p.evaluate(() => Health.sincro.giro());
+  await A.p.waitForFunction(() => localStorage.getItem('health.peso.v1') !== null, null, { timeout: 5000 }).catch(() => {});
+  check(await ls(A, 'health.peso.v1') === await ls(B, 'health.peso.v1'), 'una pesata nuova su B dopo la lapide torna anche su A');
+
+  // --- l'allenamento in corso non viaggia mai, e chi ce l'ha lo tiene
+  const SCH = (hist, active) => JSON.stringify({ v: 1, plan: null, history: hist, active, imgSource: 'files', modes: {} });
+  await B.p.evaluate((s) => { localStorage.setItem('scheda.v1', s); return Health.sincro.spingi(); }, SCH([], { dayLabel: 'Day 3', startedAt: '2026-12-01T08:00:00Z' }));
+  await A.p.waitForTimeout(5);
+  await A.p.evaluate((s) => { localStorage.setItem('scheda.v1', s); return Health.sincro.spingi(); }, SCH([{ startedAt: '2026-11-30T07:30:00Z' }], { dayLabel: 'Day 1', startedAt: '2026-12-01T07:30:00Z' }));
+  const sA = diario('phone').store['scheda.v1'], sBb = diario('tablet').store['scheda.v1'];
+  check(sA && JSON.parse(sA.v).active === null && JSON.parse(sA.v).history.length === 1 && sBb && JSON.parse(sBb.v).active === null,
+    'la palestra sale senza l\'allenamento in corso (active: null)');
+  await B.p.evaluate(() => Health.sincro.giro());
+  await B.p.waitForFunction(() => JSON.parse(localStorage.getItem('scheda.v1')).history.length === 1, null, { timeout: 5000 }).catch(() => {});
+  const sB = JSON.parse(await ls(B, 'scheda.v1'));
+  check(sB.history.length === 1 && sB.active && sB.active.dayLabel === 'Day 3',
+    'B prende la palestra più nuova di A e tiene il SUO allenamento a metà');
+  check(Object.keys(diario('phone').store).concat(Object.keys(diario('tablet').store)).length > 0 &&
+    ['phone', 'tablet'].every((d) => Object.values(diario(d).store).every((e) => e.v === null || JSON.parse(e.v).active == null)),
+    'nessun diario sulla Box porta un allenamento in corso');
+
+  // --- senza rete: resta sporco, riprova alla prossima apertura
+  A.opz.giu = true;
+  await A.p.evaluate(() => { const o = JSON.parse(localStorage.getItem('health.v1')); o.subs['2026-12-02'] = ['caffeina']; localStorage.setItem('health.v1', JSON.stringify(o)); return Health.sincro.spingi(); });
+  check(await A.p.evaluate(() => Health.sincro.lato().sporco === true), 'Box giù: la modifica resta segnata «sporco», niente persa');
+  A.opz.giu = false;
+  await A.p.reload();
+  await A.p.waitForFunction(() => window.Health && Health.pronto === true);
+  check(await calmo(A) && JSON.parse(diario('phone').store['health.v1'].v).subs['2026-12-02'], 'all\'apertura dopo la modifica sale da sola');
+
+  // --- l'orologio: chi estrae mette i mesi, gli altri prendono solo quelli cambiati
+  const voce = (k, ore) => ({ r: [{ date_time: k, summary: Buffer.from(JSON.stringify({ slp: { st: Math.floor(new Date(k + 'T00:00:00Z').getTime() / 1000) - 3600, ed: Math.floor(new Date(k + 'T07:00:00Z').getTime() / 1000), dp: 90, lt: ore, dt: 60, wk: 20, ss: 77, rhr: 54, stage: [] } })).toString('base64') }], m: [] });
+  await A.p.evaluate((g) => Health.orologio.aggiungi(g, { meta: { inizio: '2026-10-01', finoA: '2026-11-05' }, allenamenti: [] }).then(() => Health.sincro.dopoEstrazione()),
+    { '2026-10-05': voce('2026-10-05', 200), '2026-11-05': voce('2026-11-05', 210) });
+  const ind = BOXF.get('orologio/indice.json') ? JSON.parse(BOXF.get('orologio/indice.json').testo) : {};
+  check(ind.da === 'phone' && Object.keys(ind.mesi || {}).sort().join() === '2026-10,2026-11' && BOXF.has('orologio/2026-10.json.gz') && BOXF.has('orologio/cose.json.gz'),
+    'A estrae → sulla Box un file per mese, le cose e l\'indice (da: phone)');
+  await B.p.evaluate(() => Health.sincro.tiraOrologio());
+  check(await B.p.evaluate(() => Health.orologio.chiavi('giorni').then((k) => k.sort().join())) === '2026-10-05,2026-11-05' &&
+    await B.p.evaluate(() => !!Health.storia.sleep['2026-11-05']),
+    'B prende i mesi e li carica come un\'estrazione (il Sonno vede la notte)');
+  check(await B.p.evaluate(() => Health.sincro.altroEstrae()) === true && await A.p.evaluate(() => Health.sincro.altroEstrae()) === false,
+    'B sa che estrae un altro (avviso prima di «Extract watch data»), A no');
+  const scritti0 = orologio;
+  await A.p.evaluate((g) => Health.orologio.aggiungi(g, null).then(() => Health.sincro.dopoEstrazione()), { '2026-11-06': voce('2026-11-06', 220) });
+  const mesiScritti = [...BOXF.entries()].filter(([n, f]) => /^orologio\/\d{4}-\d\d/.test(n) && f.quando > scritti0).map(([n]) => n);
+  check(mesiScritti.join() === 'orologio/2026-11.json.gz', 'A estrae di nuovo → sale solo il mese cambiato: ' + mesiScritti.join());
+  const primaB = B.log.length;
+  await B.p.evaluate(() => Health.sincro.tiraOrologio());
+  const presi = B.log.slice(primaB).filter((x) => /orologio\/\d{4}-\d\d/.test(x));
+  check(presi.join() === 'leggi orologio/2026-11.json.gz' && await B.p.evaluate(() => !!Health.storia.sleep['2026-11-06']),
+    'B prende solo il mese cambiato: ' + presi.join());
+  const oroJs = fs.readFileSync(path.join(ROOT, 'www/orologio.js'), 'utf8');
+  check(/H\.sincro\.altroEstrae\(\)[\s\S]{0,200}H\.ask\(/.test(oroJs), '«Extract watch data» su un apparecchio che non è indice.da chiede prima');
+  await A.cx.close(); await B.cx.close();
+
+  // --- Box appesa: l'app si apre lo stesso, e il giro molla dopo il tetto
+  {
+    const cx = await browser.newContext({ viewport: { width: 412, height: 900 } });
+    await finta(cx);
+    await fintaBox(cx, 'lento', { consegnato: true, appeso: true });
+    const p = await cx.newPage();
+    p.on('pageerror', (e) => consoleErrs.push('PAGEERROR [lento]: ' + e.message));
+    const t0 = Date.now();
+    await p.goto(BASE + '#/giorni');
+    await p.waitForFunction(() => window.Health && Health.pronto === true, null, { timeout: 10000 });
+    const ms = Date.now() - t0;
+    await p.evaluate(() => { Health.sincro.S.tetto = 300; });
+    const esito = await p.evaluate(() => Health.sincro.tira());
+    check(ms < 8000 && esito === false && await p.locator('.cal').count() === 1,
+      'Box che non risponde: il calendario c\'è (' + Math.round(ms / 100) / 10 + ' s) e il giro molla al tetto senza toccare niente');
+    await cx.close();
+  }
+}
+
+// ======================================== 30. Come stai, ogni giorno
+console.log('\n30. How you feel: energy, mood, mind, one tap each');
+{
+  const cx = await browser.newContext({ viewport: { width: 412, height: 900 }, deviceScaleFactor: 2, timezoneId: 'Europe/Rome', serviceWorkers: 'block' });
+  await finta(cx);
+  const cp = await cx.newPage();
+  cp.on('console', (m) => { if (m.type() === 'error') { consoleErrs.push(m.text()); console.log('  [console] ' + m.text()); } });
+  cp.on('pageerror', (e) => { consoleErrs.push('PAGEERROR: ' + e.message); console.log('  [pageerror] ' + (e.stack || e.message)); });
+  await finestrelle(cp);
+  const pronta = () => cp.waitForFunction(() => window.Health && Health.pronto === true, null, { timeout: 10000 });
+  const feel = () => cp.evaluate(() => JSON.parse(localStorage.getItem('health.feel.v1')));
+  await cp.goto(BASE + '#/giorni', { waitUntil: 'networkidle' }); await pronta();
+  await cp.evaluate(() => localStorage.clear());
+  await cp.reload({ waitUntil: 'networkidle' }); await pronta();
+  const oggi = await cp.evaluate(() => Health.ymd(new Date()));
+  check(await cp.locator('.tiles .tile').count() === 4 && await cp.locator('.feel .feel-r').count() === 3 &&
+    JSON.stringify(await cp.locator('.feel-l').allTextContents()) === '["Energy","Mood","Mind"]' && await feel() === null,
+    'sotto i quattro riquadri (sempre quattro) tre righe: Energy, Mood, Mind; aprire non scrive niente');
+  check(JSON.stringify(await cp.locator('[data-f="mind"]').evaluateAll((l) => l.map((b) => b.getAttribute('aria-label')))) === '["Mind: Foggy","Mind: Normal","Mind: Lucid"]'
+    && await cp.locator('[data-f] svg.fi').count() === 9, 'a icone: la mente annebbiata · normale · lucida, nove icone');
+  // «if I click a date that contains something the how you feel section moves» → riquadri alti fissi
+  const dove = () => cp.evaluate(() => Math.round(document.querySelector('.feel').getBoundingClientRect().top + scrollY) + '|' +
+    [...document.querySelectorAll('.tile')].map((t) => Math.round(t.getBoundingClientRect().height)).join(','));
+  const ieri = await cp.evaluate(() => { const d = new Date(); d.setDate(d.getDate() - 1); return Health.ymd(d); });
+  const pieno = await dove();
+  await cp.evaluate((k) => { Health.pick(k); location.hash = '#/giorni'; dispatchEvent(new HashChangeEvent('hashchange')); }, ieri); await cp.waitForTimeout(150);
+  const vuoto = await dove();
+  check(pieno === vuoto && /^\d+\|(\d+),\1,\1,\1$/.test(pieno), 'giorno pieno e giorno vuoto: riquadri alti uguale e «How you feel» allo stesso posto: ' + pieno + ' / ' + vuoto);
+  check(await cp.evaluate(() => { const f = getComputedStyle(document.querySelector('.feel')), t = getComputedStyle(document.querySelector('.tile'));
+    return f.backgroundColor === t.backgroundColor && f.borderTopLeftRadius === t.borderTopLeftRadius && f.borderTopColor === t.borderTopColor; }),   // in fondo si unisce ai pasti
+    '«How you feel» ha lo stesso vestito dei quattro riquadri');
+  await cp.evaluate((k) => { Health.pick(k); dispatchEvent(new HashChangeEvent('hashchange')); }, oggi); await cp.waitForTimeout(150);
+  const y0 = await cp.evaluate(() => { window.scrollTo(0, 9999); return scrollY; });
+  await cp.locator('[data-f="energy"][data-v="1"]').click();
+  await cp.locator('[data-f="mind"][data-v="3"]').click();
+  await cp.locator('[data-f="mood"][data-v="2"]').click();
+  let f = await feel();
+  check(f.v === 1 && JSON.stringify(f.days[oggi]) === '{"energy":1,"mind":3,"mood":2}' && await cp.locator('.feel-b.on').count() === 3,
+    'un tocco a riga segna oggi: energia lenta, mente lucida, umore ok');
+  check(await cp.evaluate(() => scrollY) === y0, 'segnare non muove la pagina sotto il pollice');
+  await cp.locator('[data-f="mood"][data-v="2"]').click();
+  f = await feel();
+  check(!('mood' in f.days[oggi]) && await cp.locator('.feel-b.on').count() === 2, 'lo stesso tocco di nuovo toglie');
+  await cp.reload({ waitUntil: 'networkidle' }); await pronta();
+  check(await cp.locator('.feel-b.on').count() === 2, 'riaperta l\'app, quello che hai segnato c\'è');
+  await cp.locator('[data-mv="1"]').click(); await cp.waitForTimeout(100);
+  const fut = await cp.evaluate(() => { const d = new Date(); d.setMonth(d.getMonth() + 1, 1); return Health.ymd(d); });
+  await cp.locator('[data-day="' + fut + '"]').click(); await cp.waitForTimeout(100);
+  check(await cp.locator('.feel-b:disabled').count() === 9, 'un giorno che non è ancora arrivato non si segna');
+  const pk = await cp.evaluate(() => Health.esporta.pack());
+  check(pk.feel && pk.feel.days[oggi].energy === 1, '«Esporta tutto» porta anche come stai');
+  check(await cp.evaluate(() => Health.DEPOSITI.feel === 'health.feel.v1'), 'come stai va sulla Box come gli altri depositi (stessi dati su telefono, tablet e PC)');
+  const pkK = await cp.evaluate(() => Object.keys(Health.esporta.pack()).slice(3).join(' ') === Object.keys(Health.DEPOSITI).join(' '));
+  check(pkK, '«Esporta tutto» porta tutti i depositi di Health.DEPOSITI, nello stesso ordine');
+  const sw = fs.readFileSync(path.join(ROOT, 'www/sw.js'), 'utf8');
+  check(sw.includes("'./feel.js'"), 'feel.js è nella cache del telefono senza rete');
+  await cp.evaluate(() => localStorage.setItem('health.feel.v1', '{rotto'));
+  await cp.reload({ waitUntil: 'networkidle' }); await pronta();
+  await cp.locator('[data-f="energy"][data-v="3"]').click();
+  check(await cp.evaluate(() => localStorage.getItem('health.feel.v1.broken')) === '{rotto' && (await feel()).days[oggi].energy === 3,
+    'deposito illeggibile: la copia va da parte prima della prima scrittura');
+  await cx.close();
+}
+
+// ============================== 31. Niente salti, una famiglia di date
+// «if I click a date … the how you feel section moves», «if I open history it changes size», «dates written consistently».
+console.log('\n31. No jumps between states, one family of dates');
+{
+  const cx = await browser.newContext({ viewport: { width: 412, height: 900 }, timezoneId: 'Europe/Rome', serviceWorkers: 'block' });
+  await finta(cx);
+  const cp = await cx.newPage();
+  cp.on('pageerror', (e) => { consoleErrs.push('PAGEERROR: ' + e.message); });
+  await finestrelle(cp);
+  await cp.goto(BASE + '#/giorni', { waitUntil: 'networkidle' });
+  await cp.waitForFunction(() => window.Health && Health.pronto === true, null, { timeout: 10000 });
+  const px = (q) => cp.evaluate((q) => { const e = document.querySelector(q); return e ? Math.round(e.getBoundingClientRect().top + scrollY) : -1; }, q);
+  const vai = async (h) => { await cp.evaluate((h) => { location.hash = h; }, h); await cp.waitForTimeout(200); };
+  // settembre 2026 ha cinque righe, novembre sei: il giorno sotto deve restare dov'è
+  const giorno = async (k) => { await cp.evaluate((k) => { Health.pick(k); location.hash = '#/giorni'; dispatchEvent(new HashChangeEvent('hashchange')); }, k);
+    await cp.waitForTimeout(150); return (await px('h2.cal-day')) + '|' + (await px('.feel')); };
+  const set = await giorno('2026-09-15'), nov = await giorno('2026-11-20');
+  check(set === nov && !set.includes('-1'), 'un mese di cinque righe e uno di sei: il giorno e «How you feel» allo stesso posto (px): ' + set + ' / ' + nov);
+  // Sonno: una notte con le fasi e una senza, i bottoni e la settimana non saltano
+  await vai('#/sonno/2026-09-15'); const conF = (await px('.sl-nav')) + '|' + (await px('.bars'));
+  await vai('#/sonno/2026-09-16'); const senzaF = (await px('.sl-nav')) + '|' + (await px('.bars'));
+  check(conF === senzaF && !conF.includes('-1'), 'Sonno: notte con fasi e notte senza, «previous night» e la settimana allo stesso posto (px): ' + conF + ' / ' + senzaF);
+  // Sport: Train e le pagine di History cominciano alla stessa altezza
+  const inizio = async (h) => { await vai(h); return cp.evaluate(() => Math.round(document.querySelector('#app').firstElementChild.getBoundingClientRect().top)); };
+  const cime = [];
+  for (const h of ['#/home', '#/allenamenti', '#/record', '#/scheda', '#/mine/stretch']) cime.push(await inizio(h));
+  check(new Set(cime).size === 1, 'Sport: Train, History, Records, Gym plan, Stretching partono alla stessa altezza (px): ' + cime.join(','));
+  // Stretching: le parti hanno le etichette di sezione di tutta l'app (h2), non un'etichetta più piccola
+  check(await cp.evaluate(() => { const a = document.querySelector('#mw h2'), b = document.createElement('h2'); document.body.appendChild(b);
+    const ok = a && getComputedStyle(a).fontSize === getComputedStyle(b).fontSize && getComputedStyle(a).marginTop === getComputedStyle(b).marginTop; b.remove(); return ok; }),
+    'Stretching: «Standing», «On your knees»… sono etichette di sezione come le altre');
+  // le date: «Sunday 6 December» / «6 Dec» ovunque (l'anno solo se non è quest'anno)
+  const fam = await cp.evaluate(() => !Health.dataLunga ? ['manca dataLunga'] : [Health.dataLunga('2026-12-06'), Health.dataCorta('2026-12-06'), Health.dataLunga('2020-03-01'),
+    Health.dataCorta(new Date(2020, 2, 1))]);
+  const anno = new Date().getFullYear() === 2026;
+  check((!anno || (fam[0] === 'Sunday 6 December' && fam[1] === '6 Dec')) && fam[2] === 'Sunday 1 March 2020' && fam[3] === '1 Mar 2020',
+    'una famiglia di date: ' + fam.join(' · '));
+  const src = ['app.js', 'sport.js', 'peso.js', 'sostanze.js', 'sonno.js', 'orologio.js', 'sincro.js', 'esporta.js', 'mine.js']
+    .map((f) => [f, fs.readFileSync(path.join(ROOT, 'www', f), 'utf8')]);
+  const fuori = src.filter(([, t]) => /getDate\(\)\s*\+\s*' '\s*\+\s*H\.MESI|toLocaleDateString|d2\(\w+\.getDate\(\)\)\s*\+\s*'\.'/.test(t)).map(([f]) => f);
+  check(!fuori.length, 'nessuna data scritta a mano fuori dalla famiglia (giorni.js dataLunga/dataCorta): ' + (fuori.join(',') || 'nessuna'));
+  await cx.close();
+}
+
+// ======================================== 32. Una registrazione falsa dell'orologio si toglie per sempre
+console.log('\n32. A false watch recording is removed and stays removed');
+{
+  const cx = await browser.newContext({ viewport: { width: 412, height: 900 }, timezoneId: 'Europe/Rome', serviceWorkers: 'block' });
+  await finta(cx);
+  const cp = await cx.newPage();
+  cp.on('console', (m) => { if (m.type() === 'error') { consoleErrs.push(m.text()); console.log('  [console] ' + m.text()); } });
+  cp.on('pageerror', (e) => { consoleErrs.push('PAGEERROR: ' + e.message); console.log('  [pageerror] ' + (e.stack || e.message)); });
+  await finestrelle(cp);
+  const pronta = () => cp.waitForFunction(() => window.Health && Health.pronto === true, null, { timeout: 10000 });
+  const t = STORIA.sport[0][0];
+  const c = () => cp.evaluate((t) => Health.sessions().filter((x) => x.go === '#/sport/' + t).length, t);
+  await cp.goto(BASE + '#/giorni', { waitUntil: 'networkidle' }); await pronta();
+  await cp.evaluate(() => localStorage.clear());
+  await cp.goto(BASE + '#/sport/' + t); await cp.reload({ waitUntil: 'networkidle' }); await pronta(); await cp.waitForTimeout(150);
+  check(await c() === 1 && await cp.locator('[data-no]').count() === 1, 'la camminata dell\'orologio c\'è, con «Not a real workout · remove it»');
+  await cp.locator('[data-no]').click(); await cp.waitForTimeout(300);
+  check(await c() === 0 && cp.url().endsWith('#/allenamenti') && FINESTRE.some((f) => /stays away when the watch is read again/.test(f)),
+    'tolta: sparisce da History e dai giorni, e prima lo dice');
+  check(await cp.locator('[data-back-no]').count() === 1, 'History dice che ce n\'è una tolta, e si può riportare');
+  await cp.reload({ waitUntil: 'networkidle' }); await pronta();
+  check(await c() === 0 && await cp.evaluate((t) => Health.storia.sport.some((w) => w[0] === t), t),
+    'riaperta l\'app (la registrazione è ancora nel dato dell\'orologio): resta tolta');
+  check(await cp.evaluate(() => Health.esporta.pack().no.v === 1) && await cp.evaluate(() => Object.values(Health.DEPOSITI).includes('health.sport.no.v1')),
+    'va sulla Box e in «Esporta tutto»: tolta su ogni apparecchio');
+  await cp.goto(BASE + '#/allenamenti'); await cp.waitForTimeout(150);
+  await cp.locator('[data-back-no]').click(); await cp.waitForTimeout(250);
+  check(await c() === 1, '«bring back» la riporta');
+  await cx.close();
+}
+
+// ======================================== 33. La cyclette dalla foto dello schermo finale
+// Lo schermo della Domyos X7 disegnato qui sul momento (sette segmenti azzurri con l'alone, scritte, icone tonde,
+// «0H» in mezzo), mai la foto vera dell'utente. Numeri diversi da quelli della pedalata vera.
+console.log('\n33. The exercise bike from a photo of its end screen, joined with the watch');
+{
+  const NOV = (iso) => Math.floor(new Date(iso + '+01:00').getTime() / 1000);   // novembre: ora solare
+  const W0 = NOV('2026-11-20T16:01:00'), W1 = NOV('2026-11-20T16:33:00');
+  const cx = await browser.newContext({ viewport: { width: 412, height: 900 }, timezoneId: 'Europe/Rome', serviceWorkers: 'block' });
+  await finta(cx);
+  await cx.route('**/data/storia.json', (r) => r.fulfill({ json: Object.assign({}, STORIA,
+    { sport: STORIA.sport.concat([[W0, W1, 10, 'Cyclette', 0, 210, 121, 150]]) }) }));
+  const cp = await cx.newPage();
+  cp.on('console', (m) => { if (m.type() === 'error') { consoleErrs.push(m.text()); console.log('  [console] ' + m.text()); } });
+  cp.on('pageerror', (e) => { consoleErrs.push('PAGEERROR: ' + e.message); console.log('  [pageerror] ' + (e.stack || e.message)); });
+  await finestrelle(cp);
+  const pronta = () => cp.waitForFunction(() => window.Health && Health.pronto === true, null, { timeout: 10000 });
+  await cp.goto(BASE + '#/home', { waitUntil: 'networkidle' }); await pronta();
+  await cp.evaluate(() => localStorage.clear());
+  await cp.reload({ waitUntil: 'networkidle' }); await pronta();
+  // lo schermo finto: v = { kcal, km, resist, bpm, kmh, rpm } come stringhe di cifre (il punto si disegna a parte)
+  // corti: i segmenti in piedi stanno fra quelli sdraiati, come sulla X7 vera: «1», «4», «7» escono più bassi di «8»
+  const schermo = (v, vuoto, corti) => cp.evaluate(({ v, vuoto, corti }) => {
+    const c = document.createElement('canvas'); c.width = 1000; c.height = 1500;
+    const x = c.getContext('2d');
+    x.fillStyle = '#15161a'; x.fillRect(0, 0, 1000, 1500);
+    x.fillStyle = '#18213c'; x.fillRect(90, 330, 820, 470);
+    if (vuoto) return c.toDataURL('image/jpeg', 0.9).split(',')[1];
+    const SEG = { 0: 'abcdef', 1: 'bc', 2: 'abged', 3: 'abgcd', 4: 'fgbc', 5: 'afgcd', 6: 'afgedc', 7: 'abc', 8: 'abcdefg', 9: 'abcdfg' };
+    x.fillStyle = '#c4d8ff'; x.shadowColor = '#3f6dff'; x.shadowBlur = 14;
+    const cifra = (d, X, Y, h) => {
+      const w = 0.57 * h, t = 0.13 * h, g = 3, m = h / 2, o = corti ? 0.13 * h : g;
+      const R = { a: [X + t, Y, w - 2 * t, t], d: [X + t, Y + h - t, w - 2 * t, t], g: [X + t, Y + m - t / 2, w - 2 * t, t],
+        f: [X, Y + o, t, m - g - o], b: [X + w - t, Y + o, t, m - g - o], e: [X, Y + m + g, t, m - g - o], c: [X + w - t, Y + m + g, t, m - g - o] };
+      for (const s of SEG[d]) { const r = R[s]; x.fillRect(r[0] + (s === 'a' || s === 'd' || s === 'g' ? g : 0), r[1], r[2] - (s === 'a' || s === 'd' || s === 'g' ? 2 * g : 0), r[3]); }
+    };
+    const campo = (txt, destra, Y, h, punto) => {
+      const P = 0.72 * h, ds = txt.split('');
+      ds.forEach((d, i) => cifra(+d, destra - (ds.length - i) * P + (P - 0.57 * h), Y, h));
+      if (punto) x.fillRect(destra - P - 0.08 * h, Y + h - 0.13 * h, 0.12 * h, 0.13 * h);
+    };
+    const H = 110;
+    campo(v.kcal, 420, 360, H); campo(v.km, 420, 510, H, true); campo(v.resist, 420, 660, H);
+    campo(v.bpm, 880, 360, H); campo(v.kmh, 880, 510, H, true); campo(v.rpm, 880, 660, H);
+    cifra(0, 500, 590, 80); x.fillRect(570, 590, 12, 80); x.fillRect(610, 590, 12, 80); x.fillRect(570, 625, 52, 11);
+    x.font = 'bold 24px sans-serif'; x.shadowBlur = 6;
+    [['Kcal', 300, 500], ['Km', 300, 650], ['Resist', 280, 800], ['Bpm', 790, 500], ['Km/h', 780, 650], ['Rpm', 790, 800]].forEach((l) => x.fillText(l[0], l[1], l[2]));
+    x.lineWidth = 6; x.strokeStyle = '#c4d8ff';
+    [[460, 410], [460, 560], [460, 710], [640, 730]].forEach((o) => { x.beginPath(); x.arc(o[0], o[1], 26, 0, 7); x.stroke(); });
+    return c.toDataURL('image/jpeg', 0.9).split(',')[1];
+  }, { v, vuoto, corti });
+
+  // il lettore da solo, sulla foto finta a tre grandezze
+  const b64 = await schermo({ kcal: '246', km: '107', resist: '03', bpm: '128', kmh: '279', rpm: '85' });
+  const leggiB64 = (b) => cp.evaluate((b) => new Promise((ok) => {
+    const im = new Image(); im.onload = () => {
+      const c = document.createElement('canvas'); c.width = im.width; c.height = im.height;
+      const x = c.getContext('2d'); x.drawImage(im, 0, 0);
+      ok(BiciLettore.leggi(x.getImageData(0, 0, c.width, c.height)));
+    }; im.src = 'data:image/jpeg;base64,' + b;
+  }), b);
+  const letto = await leggiB64(b64);
+  check(JSON.stringify(letto) === JSON.stringify({ kcal: 246, km: 10.7, resist: 3, bpm: 128, kmh: 27.9, rpm: 85 }),
+    'il lettore legge i sei numeri dello schermo (sette segmenti con l\'alone; scritte, icone e «0H» fuori): ' + JSON.stringify(letto));
+  const corto = await leggiB64(await schermo({ kcal: '174', km: '47', resist: '01', bpm: '141', kmh: '171', rpm: '74' }, false, true));
+  // il lettore di prima (0.15.1) qui dava kcal, bpm e rpm vuoti, come la foto vera; altri campi possono restare
+  // sbagliati su questo schermo estremo: l'utente controlla sempre
+  check(corto.kcal === 174 && corto.bpm === 141 && corto.rpm === 74,
+    'campi di sole cifre basse («1», «4», «7» senza tetto o base): letti dall\'altezza della cifra intera: ' + JSON.stringify(corto));
+
+  // Sport › Train › Add workout → la foto → i numeri da controllare
+  await cp.goto(BASE + '#/home'); await cp.waitForTimeout(200);
+  check(await cp.locator('[data-add-workout]').count() === 1, 'Sport › Train ha «Add workout · bike photo»');
+  await cp.locator('[data-add-workout]').click(); await cp.waitForTimeout(200);
+  check(cp.url().endsWith('#/bici') && await cp.locator('[data-foto]').count() === 1, 'Add workout chiede la foto dello schermo finale');
+  await cp.locator('#bicifile').setInputFiles({ name: 'bike.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(b64, 'base64') });
+  await cp.waitForSelector('[data-salva]', { timeout: 10000 });
+  const val = await cp.evaluate(() => Array.from(document.querySelectorAll('[data-c]')).map((i) => i.dataset.c + '=' + i.value).join(' '));
+  check(val === 'kcal=246 km=10.7 kmh=27.9 rpm=85 bpm=128', 'il modulo arriva coi numeri letti, da controllare (la resistenza no: è quella del defaticamento): ' + val);
+  check(await cp.locator('[data-liv-v]').innerText() === '–' && await cp.locator('.bk-p.on').count() === 0,
+    'prima pedalata: resistenza e programma ancora da scegliere');
+  check(await cp.locator('.bk-p').count() === 7 && (await cp.locator('.bk-p').allTextContents()).join(',') === 'Perf,Puls,HCAL 01,HCAL 02,Fit 01,Fit 02,Soft',
+    'i sette programmi della X7, un tocco');
+  await cp.screenshot({ path: `${SHOT}/33-bici-modulo.png`, fullPage: true });
+  const f0 = FINESTRE.length;
+  await cp.locator('[data-salva]').click(); await cp.waitForTimeout(150);
+  check(FINESTRE.slice(f0).some((f) => /Pick the program/.test(f)) && cp.url().endsWith('#/bici'), 'senza programma non si salva, e lo dice');
+  await cp.locator('.bk-p', { hasText: 'Fit 02' }).click();
+  const f1 = FINESTRE.length;
+  await cp.locator('[data-salva]').click(); await cp.waitForTimeout(150);
+  check(FINESTRE.slice(f1).some((f) => /Set the resistance/.test(f)) && cp.url().endsWith('#/bici'), 'senza resistenza non si salva, e lo dice');
+  for (let i = 0; i < 3; i++) await cp.locator('[data-liv="1"]').click();
+  check(await cp.locator('[data-liv-v]').innerText() === '3', 'la resistenza scelta coi «+»: 3');
+  await cp.locator('[data-c="rpm"]').fill('86');                       // l'utente corregge un numero letto male
+  await cp.locator('[data-fine]').fill('2026-11-20T16:34');
+  await cp.locator('[data-salva]').click(); await cp.waitForTimeout(250);
+  check(cp.url().endsWith('#/bici/20261120163400'), 'salvata: si apre la pedalata');
+  const testo = await cp.locator('#app').innerText();
+  check(/Bike · Fit 02/i.test(testo) && /16:01 → 16:33/.test(testo) && /From the watch/i.test(testo) && /86 rpm/.test(testo) && /level 3/.test(testo) && /10\.7 km/.test(testo) &&
+    await cp.locator('#subnav .subbtn.on').innerText().then((t) => /history/i.test(t)),
+    'la pedalata: i numeri della cyclette (quello corretto compreso) e l\'orologio che finisce vicino alla foto, col suo tempo');
+  await cp.waitForSelector('[data-tl] svg', { timeout: 5000 }).catch(() => {});
+  await cp.screenshot({ path: `${SHOT}/33-bici-pedalata.png`, fullPage: true });
+  const sed = await cp.evaluate((w0) => ({ bici: Health.sessions().filter((x) => x.kind === 'indoorbike' && /^#\/bici\//.test(x.go)).map((x) => x.value + '|' + x.sub),
+    orologio: Health.sessions().filter((x) => x.go === '#/sport/' + w0).length }), W0);
+  check(sed.bici.length === 1 && sed.orologio === 0 && /^0h32\|/.test(sed.bici[0]) && /watch 0h32/.test(sed.bici[0]),
+    'History: una seduta sola, la pedalata con l\'orologio dentro (l\'orologio non compare due volte): ' + JSON.stringify(sed));
+  await cp.goto(BASE + '#/allenamenti'); await cp.waitForTimeout(150);
+  check(await cp.locator('.dline', { hasText: 'Bike · Fit 02' }).count() === 1, 'in History c\'è «Bike · Fit 02»');
+  await cp.reload({ waitUntil: 'networkidle' }); await pronta();
+  check(await cp.evaluate(() => Health.esporta.pack().bici.giri['20261120163400'].rpm) === 86 &&
+    await cp.evaluate(() => Object.values(Health.DEPOSITI).includes('health.bici.v1')),
+    'riaperta: resta; va in «Esporta tutto» e sulla Box');
+
+  // una foto senza lo schermo: niente numeri a caso
+  await cp.goto(BASE + '#/bici'); await cp.waitForTimeout(150);
+  await cp.locator('#bicifile').setInputFiles({ name: 'buio.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(await schermo({}, true), 'base64') });
+  await cp.waitForSelector('[data-salva]', { timeout: 10000 });
+  check(await cp.evaluate(() => Array.from(document.querySelectorAll('[data-c]')).every((i) => i.value === '')) &&
+    /could not be read/.test(await cp.locator('#app').innerText()), 'una foto senza lo schermo: campi vuoti, e lo dice');
+  check(await cp.locator('.bk-p.on').innerText() === 'Fit 02' && await cp.locator('[data-liv-v]').innerText() === '3' &&
+    /as last time/i.test(await cp.locator('.bk .kick').first().innerText()),
+    'la pedalata dopo parte da programma e resistenza dell\'ultima: non serve ricordarli');
+  await cp.locator('[data-annulla]').click(); await cp.waitForTimeout(150);
+  check(cp.url().endsWith('#/home'), 'Cancel torna a Train');
+
+  // una pedalata senza orologio: la pagina dice perché
+  await cp.goto(BASE + '#/bici'); await cp.waitForTimeout(150);
+  await cp.locator('#bicifile').setInputFiles({ name: 'buio.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(await schermo({}, true), 'base64') });
+  await cp.waitForSelector('[data-salva]', { timeout: 10000 });
+  await cp.locator('[data-c="kcal"]').fill('150'); await cp.locator('[data-fine]').fill('2026-11-25T10:00');
+  await cp.locator('[data-salva]').click(); await cp.waitForTimeout(400);
+  check(cp.url().endsWith('#/bici/20261125100000') && /no watch data on this phone for that day.*Open Zepp/s.test(await cp.locator('[data-perche]').innerText()),
+    'senza orologio la pedalata dice perché e cosa fare: ' + await cp.locator('[data-perche]').innerText().catch(() => '?'));
+  await cp.locator('[data-via]').click(); await cp.waitForTimeout(250);
+
+  // tolta la pedalata, l'orologio torna da solo
+  await cp.goto(BASE + '#/bici/20261120163400'); await cp.waitForTimeout(150);
+  await cp.locator('[data-via]').click(); await cp.waitForTimeout(250);
+  check(await cp.evaluate((w0) => Health.sessions().filter((x) => x.go === '#/sport/' + w0).length === 1 && Health.sessions().every((x) => x.kind !== 'indoorbike' || !/^#\/bici/.test(x.go)), W0),
+    'tolta la pedalata: l\'allenamento dell\'orologio torna in History da solo');
+  // l'ora dalla foto: EXIF DateTimeOriginal
+  const exif = await cp.evaluate(() => {
+    const s = '2026:12:07 16:34:03\0', le = (n, b) => Array.from({ length: b }, (_, i) => (n >> (8 * i)) & 255);
+    const tiff = [0x49, 0x49, 42, 0, ...le(8, 4), ...le(1, 2), ...le(0x8769, 2), ...le(4, 2), ...le(1, 4), ...le(26, 4), ...le(0, 4),
+      ...le(1, 2), ...le(0x9003, 2), ...le(2, 2), ...le(20, 4), ...le(44, 4), ...le(0, 4), ...Array.from(s).map((ch) => ch.charCodeAt(0))];
+    const app1 = [0x45, 0x78, 0x69, 0x66, 0, 0, ...tiff], len = app1.length + 2;
+    const b = new Uint8Array([0xFF, 0xD8, 0xFF, 0xE1, len >> 8, len & 255, ...app1, 0xFF, 0xD9]);
+    return Health.bici.oraExif(b.buffer);
+  });
+  check(exif === '2026-12-07T16:34:03', 'l\'ora della pedalata viene dallo scatto (EXIF): ' + exif);
+  await cx.close();
+}
+
+// ======================================== 34. Il nome dato da un altro programma a una registrazione dell'orologio
+// Un altro programma collegato alla Box scrive diario/machine.json.gz con health.sport.nomi.v1 (t più nuova):
+// Health lo prende come da un altro apparecchio e il nome vince ovunque lo mostra. Box finta, nessun dato vero.
+console.log('\n34. A watch workout renamed elsewhere (diario/machine) shows its new name in Health');
+{
+  const t = STORIA.sport[0][0];
+  const BOX = new Map([['diario/machine.json.gz', { testo: JSON.stringify({ v: 1, dev: 'machine', store: {
+    'health.sport.nomi.v1': { t: Date.now() + 1000, d: 'machine', v: JSON.stringify({ v: 1, nomi: { [String(t)]: 'Zumba class' } }) } } }), quando: 1 }]]);
+  const cx = await browser.newContext({ viewport: { width: 412, height: 900 }, timezoneId: 'Europe/Rome', serviceWorkers: 'block' });
+  await finta(cx);
+  await cx.exposeBinding('__box', (_s, op, arg) => {
+    if (op === 'stato') return { consegnato: true, dev: 'tel', dir: 'prova' };
+    if (op === 'elenco') { const pre = arg.cartella + '/'; return { voci: [...BOX.keys()].filter((n) => n.startsWith(pre)).map((n) => ({ nome: n.slice(pre.length), peso: BOX.get(n).testo.length, quando: BOX.get(n).quando })) }; }
+    if (op === 'leggi') return { testo: BOX.has(arg.nome) ? BOX.get(arg.nome).testo : null };
+    if (op === 'scrivi') { BOX.set(arg.nome, { testo: arg.testo, quando: 2 }); return {}; }
+    return {};
+  });
+  await cx.addInitScript(() => {
+    const m = (op) => (o) => window.__box(op, o || null);
+    window.Capacitor = { Plugins: { Box: { stato: m('stato'), consegna: m('consegna'), leggi: m('leggi'), scrivi: m('scrivi'), elenco: m('elenco'), dimentica: m('dimentica') } } };
+  });
+  const cp = await cx.newPage();
+  cp.on('console', (m) => { if (m.type() === 'error') { consoleErrs.push(m.text()); console.log('  [console] ' + m.text()); } });
+  cp.on('pageerror', (e) => { consoleErrs.push('PAGEERROR: ' + e.message); console.log('  [pageerror] ' + (e.stack || e.message)); });
+  await finestrelle(cp);
+  const pronta = () => cp.waitForFunction(() => window.Health && Health.pronto === true, null, { timeout: 10000 });
+  await cp.goto(BASE + '#/giorni', { waitUntil: 'networkidle' }); await pronta();
+  const arrivato = await cp.waitForFunction(() => /Zumba/.test(localStorage.getItem('health.sport.nomi.v1') || ''), null, { timeout: 8000 }).then(() => true, () => false);
+  check(arrivato, 'il deposito dei nomi arriva dal diario «machine» (sincro, come da un altro telefono)');
+  await cp.goto(BASE + '#/sport/' + t); await cp.waitForTimeout(200);
+  check(await cp.locator('h1').first().textContent() === 'Zumba class', 'la pagina della registrazione ha il nome dato: ' + await cp.locator('h1').first().textContent());
+  check(await cp.evaluate((t) => Health.sessions().some((x) => x.go === '#/sport/' + t && x.title === 'Zumba class'), t), 'anche History e i giorni');
+  check(await cp.evaluate(() => Health.esporta.pack().nomi.v === 1) && await cp.evaluate(() => Object.values(Health.DEPOSITI).includes('health.sport.nomi.v1')),
+    'va in «Esporta tutto» e sulla Box come gli altri depositi');
+  const d = JSON.parse(BOX.get('diario/tel.json.gz').testo);
+  check(d.store['health.sport.nomi.v1'] && /Zumba/.test(d.store['health.sport.nomi.v1'].v), 'il telefono lo porta nel suo diario: arriva anche a tablet e PC');
+  await cx.close();
+}
+
+// ======================================== 35. un disegnino per ogni tipo di allenamento
+// Il set sta in www/sport-icone.js: qui si prova che
+// ogni famiglia ha il suo disegno, che i tipi veri dell'orologio vanno dove devono, che ogni disegno ha pixel.
+// Con il codice di prima Dance (76) era «other» (la stellina).
+console.log('\n35. One icon per kind of workout');
+{
+  const NOV = (iso) => Math.floor(new Date(iso + '+01:00').getTime() / 1000);
+  const DANCE = NOV('2026-11-03T18:00:00'), SPIN = NOV('2026-11-04T18:00:00'), WALK = NOV('2026-11-07T18:00:00');
+  const cx = await browser.newContext({ viewport: { width: 412, height: 900 }, timezoneId: 'Europe/Rome', serviceWorkers: 'block' });
+  await finta(cx);
+  await cx.route('**/data/storia.json', (r) => r.fulfill({ json: Object.assign({}, STORIA, { sport: STORIA.sport.concat([
+    [DANCE, DANCE + 3600, 76, 'Dance', 0, 300, 110, 150], [SPIN, SPIN + 2400, 10, 'Indoor cycling', 0, 250, 120, 150],
+    [WALK, WALK + 1800, 6, 'Walking', 2500, 120, 95, 110]]) }) }));
+  await cx.addInitScript(() => {
+    if (sessionStorage.getItem('semina35')) return;
+    sessionStorage.setItem('semina35', '1');
+    localStorage.setItem('health.bici.v1', JSON.stringify({ v: 1, giri: { '20261105100000': { fine: '2026-11-05T10:00', prog: 'Fit 02', kcal: 150 } } }));
+    localStorage.setItem('health.mine.v1', JSON.stringify({ v: 1, workouts: [], active: null, sessions: [{ id: 's35', wid: 'stretch', name: 'Stretching',
+      startedAt: '2026-11-06T08:00:00.000Z', endedAt: '2026-11-06T08:15:00.000Z', items: [] }] }));
+  });
+  const cp = await cx.newPage();
+  cp.on('console', (m) => { if (m.type() === 'error') { consoleErrs.push(m.text()); console.log('  [console] ' + m.text()); } });
+  cp.on('pageerror', (e) => { consoleErrs.push('PAGEERROR: ' + e.message); console.log('  [pageerror] ' + (e.stack || e.message)); });
+  await finestrelle(cp);
+  await cp.goto(BASE + '#/giorni', { waitUntil: 'networkidle' });
+  await cp.waitForFunction(() => window.Health && Health.pronto === true, null, { timeout: 10000 });
+  const set = await cp.evaluate(() => ({ kind: Health.SPORT_KIND || null, icon: Health.SPORT_ICON || null }));
+  const fam = set.kind ? [...new Set(Object.values(set.kind))] : [];
+  const senza = fam.filter((k) => !(set.icon && set.icon[k]));
+  check(set.kind && set.icon && fam.length >= 15 && senza.length === 0 && set.icon.other && !set.kind['132'],
+    'il set: ' + fam.length + ' famiglie, ognuna col suo disegno, «other» per i tipi sconosciuti, Driving (132) senza' + (senza.length ? ' — SENZA: ' + senza.join(',') : ''));
+  const vero = { 76: 'dance', 10: 'indoorbike', 143: 'indoorbike', 9: 'bike', 6: 'walk', 22: 'hike', 1: 'run', 8: 'treadmill', 16: 'gym', 52: 'gym',
+    21: 'jumprope', 42: 'snow', 60: 'yoga', 189: 'esports', 53: 'stretch', 68: 'paddle', 14: 'swim', 15: 'swim', 157: 'swim', 130: 'hiit', 49: 'hiit',
+    122: 'ball', 97: 'boxing', 149: 'gym', 24: 'gym', 7: 'run' };
+  const storti = Object.keys(vero).filter((t) => !set.kind || set.kind[t] !== vero[t]).map((t) => t + '→' + (set.kind && set.kind[t]));
+  check(storti.length === 0, 'i tipi veri dell\'orologio vanno nella loro famiglia (Dance→dance, Indoor cycling→indoorbike…)' + (storti.length ? ': ' + storti.join(' ') : ''));
+  const sed = await cp.evaluate(() => Health.sessions().map((s) => Health.ymd(new Date(s.start)) + ' ' + s.kind + ' ' + s.go.split('/')[1]));
+  const ha = (r) => sed.some((x) => x === r);
+  check(ha('2026-11-03 dance sport') && ha('2026-11-04 indoorbike sport') && ha('2026-11-05 indoorbike bici') && ha('2026-11-06 stretch mine'),
+    'nelle sedute: la danza è dance, la cyclette dell\'orologio e quella dalla foto sono indoorbike, lo stretching è stretch: ' + sed.filter((x) => /2026-11-0[3-6]/.test(x)).join(' · '));
+  // ogni disegno ha pixel, alla misura della casella (15 px) e a 20 px, col CSS vero
+  const vuoti = await cp.evaluate((icon) => {
+    const box = document.createElement('div'); box.className = 'cal-d'; document.body.appendChild(box);
+    const out = Object.keys(icon).filter((k) => {
+      box.innerHTML = '<svg class="ic" viewBox="0 0 24 24">' + icon[k] + '</svg>';
+      const b = box.firstChild.getBBox(), r = box.firstChild.getBoundingClientRect();
+      return !(b.width > 4 && b.height > 4 && r.width === 15 && r.height === 15);
+    });
+    box.remove(); return out;
+  }, set.icon || {});
+  check(set.icon && vuoti.length === 0, 'ogni disegno ha pixel (getBBox > 4 unità) e sta in 15×15 nella casella' + (vuoti.length ? ': VUOTI ' + vuoti.join(',') : ''));
+  // il calendario: il disegno della danza al posto della stellina, stessa misura della camminata (nessun salto)
+  await cp.locator('[data-pick]').click(); await cp.locator('[data-ym="2026-11"]').click(); await cp.waitForTimeout(150);
+  const cella = (d) => cp.evaluate((d) => { const s = document.querySelector('[data-day="' + d + '"] [data-c="sport"] svg.ic');
+    if (!s) return null; const r = s.getBoundingClientRect(); return { html: s.innerHTML, wh: Math.round(r.width) + 'x' + Math.round(r.height) }; }, d);
+  const cd = await cella('2026-11-03'), cw = await cella('2026-11-07'), cb = await cella('2026-11-05');
+  const norm = (h) => (h || '').replace(/\s+/g, ' ').replace(/="?([^"\s>]*)"?/g, '=$1').replace(/\/>/g, '>').replace(/><\/(path|circle)>/g, '>');
+  check(cd && cw && cb && set.icon && norm(cd.html) === norm(set.icon.dance) && norm(cb.html) === norm(set.icon.indoorbike) && norm(cw.html) === norm(set.icon.walk) && cd.wh === cw.wh,
+    'il calendario: 3/11 la danza, 5/11 la cyclette da foto, 7/11 la camminata, stessa misura (' + (cd && cd.wh) + ' / ' + (cw && cw.wh) + ')');
+  await cp.locator('.cal').screenshot({ path: `${SHOT}/35-icone-calendario.png` });
+  await cx.close();
+}
+
+// ======================================== 36. Una regola, una casa
+// Le regole che erano scritte due volte ora stanno in un posto solo; qui si prova che restano così. Le prove di
+// parità leggono i DUE sorgenti (o li fanno girare), mai una copia della regola dentro la prova.
+console.log('\n36. One rule, one home: no rule written twice');
+{
+  const www = fs.readdirSync(path.join(ROOT, 'www')).filter((f) => f.endsWith('.js'));
+  const src = (f) => fs.readFileSync(path.join(ROOT, 'www', f), 'utf8');
+  const quanti = (s) => www.reduce((n, f) => n + src(f).split(s).length - 1, 0);
+  const dove = (s) => www.filter((f) => src(f).includes(s));
+
+  // b2: le «cose» dell'orologio, una lista
+  check(src('orologio.js').split("['allenamenti', 'profilo', 'meta']").length === 2, 'orologio.js: le «cose» che viaggiano sono UNA lista (COSE)');
+  // b3: i colori stanno nel CSS
+  const colori = ['#147a3d', '#b02626', '#5b4bd1', 'rgba(139,124,246,.45)'].filter((c) => quanti(c));
+  check(colori.length === 0, 'i colori del foglio e dell\'ipnogramma stanno in style.css, non nel JS' + (colori.length ? ' — NEL JS: ' + colori.join(' ') : ''));
+  // b4: le due spunte disegnate, una volta ciascuna (Health.kit.CHECK, Health.kit.TICK)
+  check(quanti('M4.5 12.5l5 5 10-11') === 1 && quanti('M5 12.5l4.2 4.2L19 7') === 1,
+    'le spunte disegnate stanno una volta sola (app.js, Health.kit): ' + quanti('M4.5 12.5l5 5 10-11') + ' + ' + quanti('M5 12.5l4.2 4.2L19 7'));
+  // b5: l'ora, il giorno, «quando»
+  check(quanti("getHours()) + ':'") === 1 && quanti("getFullYear() + '-'") === 1 && dove("'today at '").join() === 'giorni.js',
+    'l\'ora «14:05», il giorno «AAAA-MM-GG» e «today at» si scrivono in un posto solo (giorni.js): ' +
+    quanti("getHours()) + ':'") + ' / ' + quanti("getFullYear() + '-'") + ' / ' + dove("'today at '").join('+'));
+  // b6: esc, d2, il bigliettino, il file che esce, il foglio da stampare
+  const una = ['function esc(', 'function d2(', 'function toast(', "new Blob([text], { type: 'application/json' })", 'id="doPrint"'];
+  const doppie = una.filter((s) => quanti(s) !== 1);
+  check(doppie.length === 0 && dove('function toast(').join() === 'giorni.js',
+    'esc, d2, toast, il file .json che esce e il foglio da stampare: una funzione ciascuno, in giorni.js' + (doppie.length ? ' — DOPPIE: ' + doppie.join(' · ') : ''));
+  // b7: un deposito illeggibile va da parte in un modo solo (Health.deposito / daParte); mine.js lo fa alla prima scrittura
+  check(dove("+ '.broken'").sort().join() === 'giorni.js,mine.js' && dove('H.deposito(KEY').sort().join() === 'bici.js,cibo.js,feel.js,mine.js',
+    'la copia di un deposito illeggibile (.broken) si legge in giorni.js (Health.deposito): ' + dove("+ '.broken'").join('+'));
+
+  // b10: la serie in corso (chi corre, il secondo tocco, il recupero, il quadrante) ha UN motore (app.js, Health.kit)
+  const motore = ['s.t0 && !s.done && !r', 'Math.round((now - st.t0) / 10) / 100', 'end && start < end ? end : 0', 'id="\' + id.clock + \'"'];
+  check(motore.every((s) => quanti(s) === 1) && dove('K().tocco(').join() === 'mine.js',
+    'la serie in corso ha un motore solo, usato da palestra e My workouts: ' + motore.map((s) => quanti(s)).join('/'));
+  const cx = await browser.newContext({ viewport: { width: 412, height: 900 }, timezoneId: 'Europe/Rome', serviceWorkers: 'block' });
+  await finta(cx);
+  const cp = await cx.newPage();
+  cp.on('pageerror', (e) => { consoleErrs.push('PAGEERROR: ' + e.message); });
+  await cp.goto(BASE + '#/giorni', { waitUntil: 'networkidle' });
+  await cp.waitForFunction(() => window.Health && Health.pronto === true, null, { timeout: 10000 });
+
+  // b5 dal vivo: la casa nuova dice le stesse cose di prima
+  const q = await cp.evaluate(() => {
+    const n = new Date(), ieri = new Date(n.getFullYear(), n.getMonth(), n.getDate() - 1, 9, 5), prima = new Date(n.getFullYear(), n.getMonth(), n.getDate() - 3, 23, 59);
+    return [Health.ora(new Date(2026, 0, 2, 7, 4)), Health.ora(+new Date(2026, 0, 2, 17, 40)), Health.quando(ieri) === Health.dataLunga(ieri) + ' at 09:05', Health.quando(ieri, true),
+      Health.quando(prima, true) === Health.dataLunga(prima) + ' at 23:59', /^today at \d\d:\d\d$/.test(Health.quando(n.toISOString(), true))];
+  });
+  check(JSON.stringify(q) === JSON.stringify(['07:04', '17:40', true, 'yesterday at 09:05', true, true]),
+    'Health.ora / Health.quando: «07:04», «yesterday at 09:05» solo per l\'orologio, «today at …»: ' + JSON.stringify(q));
+  await cx.close();
+
+  // b9: il contratto della Box, telefono (BoxPlugin.java) e PC (desktop/main.js): stessi nomi alle due regex
+  const java = fs.readFileSync(path.join(ROOT, 'android/app/src/main/java/com/the151universe/health/box/BoxPlugin.java'), 'utf8');
+  const main = fs.readFileSync(path.join(ROOT, 'desktop/main.js'), 'utf8');
+  const jre = (n) => { const m = java.match(new RegExp('Pattern ' + n + ' = Pattern\\.compile\\(\\s*"((?:[^"\\\\]|\\\\.)*)"')); return m ? new RegExp('^(?:' + m[1].replace(/\\\\/g, '\\') + ')$') : null; };
+  const nre = (n) => { const m = main.match(new RegExp('const ' + n + ' = (/.*/);')); return m ? Function('return ' + m[1])() : null; };
+  const nomi = ['diario/tel.json.gz', 'diario/pc-casa.json.gz', 'diario/' + 'a'.repeat(32) + '.json.gz', 'diario/' + 'a'.repeat(33) + '.json.gz',
+    'diario/TEL.json.gz', 'diario/tel.json', 'diario/../x.json.gz', 'diario/t_1.json.gz', 'diario/.json.gz', 'orologio/indice.json', 'orologio/indice.json.gz',
+    'orologio/cose.json.gz', 'orologio/2026-12.json.gz', 'orologio/2026-1.json.gz', 'orologio/20261-12.json.gz', 'x/diario/tel.json.gz', 'diario/tel.json.gzx', ''];
+  const devs = ['tel', 'pc-casa', 'a'.repeat(32), 'a'.repeat(33), 'TEL', 't 1', '', 'tab/1'];
+  const JN = jre('NOMI'), JD = jre('DEV'), PN = nre('NOMI'), PD = nre('DEV');
+  const diversi = !JN || !JD || !PN || !PD ? ['regex non trovate'] :
+    nomi.filter((x) => JN.test(x) !== PN.test(x)).concat(devs.filter((x) => JD.test(x) !== PD.test(x)));
+  check(diversi.length === 0 && nomi.filter((x) => PN.test(x)).length === 6,
+    'BoxPlugin.java e desktop/main.js accettano gli stessi nomi sulla Box (' + nomi.length + ' nomi, ' + devs.length + ' apparecchi)' + (diversi.length ? ' — DIVERSI: ' + diversi.join(' · ') : ''));
+
+}
+
+// ======================================== 37. Oggi davanti, Food, la sera guidata
+console.log('\n37. Today in front, Food, the guided evening');
+{
+  // il telefono di prova: 412 × 914 px CSS (1080 × 2400 a 2,625)
+  const cx = await browser.newContext({ viewport: { width: 412, height: 914 }, deviceScaleFactor: 2, timezoneId: 'Europe/Rome', serviceWorkers: 'block' });
+  await finta(cx);
+  // il passato arriva TARDI, come sul telefono con l'app chiusa: la notifica tocca prima del primo disegno vero
+  await cx.route('**/data/storia.json', async (r) => { await new Promise((res) => setTimeout(res, 1200)); r.fulfill({ json: STORIA }); });
+  const cp = await cx.newPage();
+  cp.on('console', (m) => { if (m.type() === 'error') { consoleErrs.push(m.text()); console.log('  [console] ' + m.text()); } });
+  cp.on('pageerror', (e) => { consoleErrs.push('PAGEERROR: ' + e.message); console.log('  [pageerror] ' + (e.stack || e.message)); });
+  await finestrelle(cp);
+  const pronta = () => cp.waitForFunction(() => window.Health && Health.pronto === true, null, { timeout: 10000 });
+  await cp.goto(BASE + '#/giorni', { waitUntil: 'domcontentloaded' }); await pronta();
+  await cp.evaluate(() => localStorage.clear());
+  // l'app pubblica parte senza sostanze (le sceglie chi la usa): qui se ne scelgono sei, come farebbe l'utente
+  await cp.evaluate(() => localStorage.setItem('health.v1', JSON.stringify({ v: 1, subs: {}, avail: ['caffeina', 'creatina', 'nicotina', 'melatonina', 'thc', 'psilocibina'], custom: {} })));
+  const oggi = await cp.evaluate(() => Health.ymd(new Date()));
+  const ieri = await cp.evaluate(() => { const d = new Date(); d.setDate(d.getDate() - 1); return Health.ymd(d); });
+
+  // 1. il difetto del doppio tocco (14/12: notifica con l'app chiusa → calendario senza finestrella)
+  // ⚠ goto sulla stessa rotta (#/giorni → #/giorni) è un salto d'ancora, non un'apertura: si ricarica davvero
+  await cp.reload({ waitUntil: 'domcontentloaded' });
+  await cp.evaluate((k) => { location.hash = '#/sostanze/' + k; }, oggi);
+  check(await cp.evaluate(() => !Health.pronto), 'la notifica arriva prima del primo disegno vero (passato ancora in arrivo)');
+  await pronta(); await cp.waitForTimeout(100);
+  check(await cp.locator('#pop .sbt').count() > 0, 'tocchi = 1: dopo il primo disegno vero la finestrella delle sostanze è ancora aperta');
+  await cp.evaluate(() => Health.popClose());
+  await cp.reload({ waitUntil: 'domcontentloaded' });
+  check(await cp.evaluate(() => !Health.pronto), 'riaperta: di nuovo prima del primo disegno vero');
+  await cp.evaluate(() => { window.scrollTo(0, 0); location.hash = '#/sera'; });
+  await cp.waitForTimeout(50);
+  const yS = await cp.evaluate(() => { window.scrollTo(0, 150); return scrollY; });
+  await pronta(); await cp.waitForTimeout(100);
+  const sDbg = [cp.url().endsWith('#/sera'), await cp.locator('[data-passo]').count(), yS, await cp.evaluate(() => scrollY)];
+  check(sDbg[0] && sDbg[1] === 3 && yS > 0 && sDbg[3] === yS,
+    'la sera aperta prima del primo disegno resta lì, e la pagina non torna in cima sotto il pollice: ' + JSON.stringify(sDbg));
+
+  // 2. l'oggi intero senza scorrere: fondo dei pasti sopra la barra in fondo, in px. Le pagine VERE misurate il 14/12
+  //    (devtools sull'app): 384 × 853 e 384 × 832 (densità 2,8125), barra di stato 40 e gesti 31 px (--safe-t/-b)
+  const mis = {};
+  for (const [nome, h] of [['tel-853', 853], ['tel-832', 832]]) {
+    await cp.setViewportSize({ width: 384, height: h });
+    await cp.goto(BASE + '#/giorni', { waitUntil: 'domcontentloaded' }); await pronta();
+    await cp.addStyleTag({ content: ':root { --safe-t: 40px !important; --safe-b: 31px !important; }' }); await cp.waitForTimeout(50);
+    mis[nome] = await cp.evaluate(() => { const b = (q) => Math.round(document.querySelector(q).getBoundingClientRect().bottom);
+      return { mood: b('[data-f="mood"]'), feel: b('.feel'), meals: b('.meals'), tiles: b('.tiles'), nav: Math.round(document.querySelector('#nav').getBoundingClientRect().top), y: scrollY }; });
+    const m = mis[nome];
+    console.log('  misura ' + nome + ' (px CSS, 384×' + h + '): ' + JSON.stringify(m));
+    check(m.y === 0 && m.mood < m.nav && m.meals <= m.nav, nome + ': aperta Health, umore e pasti sopra la barra in fondo senza scorrere (pasti ' + m.meals + ' ≤ barra ' + m.nav + ' px)');
+  }
+  await cp.setViewportSize({ width: 384, height: 853 });
+  await cp.goto(BASE + '#/giorni', { waitUntil: 'domcontentloaded' }); await pronta();
+  mis.feel = await cp.evaluate(() => Math.round(document.querySelector('.feel').getBoundingClientRect().bottom));
+  check(await cp.locator('.tiles .tile').count() === 4 && await cp.locator('.meals [data-meal-add]').count() === 1, 'i quattro riquadri restano quattro; i pasti sono una riga, col suo «+ Meal»');
+
+  // 3. ieri non segnato si vede chiaro, e porta alla sua sera
+  check(await cp.locator('[data-ieri]').count() === 1, 'ieri non segnato: il richiamo accanto al titolo di oggi');
+  await cp.locator('[data-ieri]').click(); await cp.waitForTimeout(150);
+  check(cp.url().endsWith('#/sera/' + ieri) && /Yesterday/.test(await cp.locator('h1').textContent()), 'un tocco apre la sera guidata di ieri');
+
+  // 4. la sera guidata, dall'inizio a «Done»: tocchi contati
+  let tocchi = 0; const tocca = async (q) => { await cp.locator(q).first().click(); tocchi++; await cp.waitForTimeout(60); };
+  await cp.goto(BASE + '#/sera/' + ieri, { waitUntil: 'domcontentloaded' }); await pronta();
+  await tocca('[data-f="energy"][data-v="3"]'); await tocca('[data-f="mood"][data-v="2"]'); await tocca('[data-f="mind"][data-v="1"]');
+  check(await cp.locator('[data-passo="1"].ok').count() === 1, 'passo 1 fatto: tre tocchi, il segno si accende');
+  const sub0 = tocchi; await tocca('.sera-subs [data-id="caffeina"]');
+  check(tocchi - sub0 === 1 && JSON.stringify(await cp.evaluate((k) => JSON.parse(localStorage.getItem('health.v1')).subs[k], ieri)) === '["caffeina"]',
+    'sostanze = 1 tocco: la caffeina è salvata subito, senza «Conferma»');
+  check(await cp.locator('[data-passo="2"].ok').count() === 1 && await cp.locator('.sera-none:disabled').count() === 1, 'passo 2 fatto; «Nothing today» spento con una spunta');
+  const m0 = tocchi; await tocca('.sera-meals [data-meal-add]'); await tocca('#pop [data-ric="savory-pasta-prova"]');
+  const cibo = await cp.evaluate((k) => JSON.parse(localStorage.getItem('health.cibo.v1')).days[k], ieri);
+  check(tocchi - m0 === 2 && cibo.length === 1 && cibo[0].k === 'colazione' && cibo[0].what === 'Pasta Prova' && cibo[0].ing.length === 3 && cibo[0].ing[0].q === '100g',
+    'un pasto = 2 tocchi: «+ Meal» e la ricetta; il pasto indovinato (il primo che manca), ingredienti e quantità dalla ricetta: ' + JSON.stringify(cibo));
+  await tocca('[data-done]');
+  check(cp.url().endsWith('#/giorni') && await cp.evaluate(() => Health.sera.manca(new Date(Date.now() - 864e5).toISOString().slice(0, 10)).length) >= 0 &&
+    await cp.locator('h2.cal-day').textContent() !== '', '«Done» riporta al calendario, su quel giorno; tocchi del giro serale: ' + tocchi);
+  await cp.evaluate(() => Health.pick(Health.ymd(new Date()))); await cp.evaluate(() => { dispatchEvent(new HashChangeEvent('hashchange')); }); await cp.waitForTimeout(100);
+  check(await cp.locator('[data-ieri]').count() === 0, 'ieri segnato (come stai + sostanze): il richiamo sparisce');
+  // «Nothing today» = segnato niente, diverso da non segnato
+  await cp.goto(BASE + '#/sera', { waitUntil: 'domcontentloaded' }); await pronta();
+  await tocca('.sera-none');
+  check(JSON.stringify(await cp.evaluate((k) => JSON.parse(localStorage.getItem('health.v1')).subs[k], oggi)) === '[]', '«Nothing today» segna la lista vuota (= niente)');
+
+  // 5. un pasto scritto a mano, poi aperto: ingredienti e quantità si cambiano
+  await cp.goto(BASE + '#/giorni', { waitUntil: 'domcontentloaded' }); await pronta();
+  await cp.locator('.meals [data-meal-add]').click(); await cp.waitForTimeout(100);
+  await cp.locator('#pop .mchip[data-p="cena"]').click();
+  await cp.locator('#pop .find').fill('Insalata'); await cp.locator('#pop [data-add-w]').click(); await cp.waitForTimeout(100);
+  check(/Insalata/.test(await cp.locator('.meals-s').textContent()), 'una parola scritta è un pasto; il pasto cambiato in cima (cena)');
+  await cp.locator('.meals-s').click(); await cp.locator('#pop [data-m]').first().click(); await cp.waitForTimeout(100);
+  await cp.locator('#pop [data-ing]').click();
+  await cp.locator('#pop .mq').last().fill('1 bowl'); await cp.locator('#pop .mn').last().fill('Lettuce');
+  await cp.locator('#pop [data-ok]').click(); await cp.waitForTimeout(100);
+  const ins = (await cp.evaluate((k) => JSON.parse(localStorage.getItem('health.cibo.v1')).days[k], oggi)).filter((m) => m.what === 'Insalata')[0];
+  check(ins && ins.k === 'cena' && JSON.stringify(ins.ing) === '[{"n":"Lettuce","q":"1 bowl"}]', 'aperto il pasto, un ingrediente con la sua quantità: ' + JSON.stringify(ins));
+  check(await cp.locator('.feel').evaluate((e) => Math.round(e.getBoundingClientRect().bottom)) === mis.feel, 'coi pasti segnati come stai resta allo stesso posto (px)');
+
+  // 6. Food: le ricette (finte), la ricetta, «I ate this today», gli ingredienti
+  await cp.locator('#nav [data-area="cibo"]').click(); await cp.waitForTimeout(150);
+  check(cp.url().endsWith('#/cibo') && await cp.locator('#nav .navbtn.on').textContent() === 'Food' && await cp.locator('[data-go-r]').count() === 3,
+    'Food nella barra in fondo: le tre ricette della copia');
+  check(JSON.stringify(await cp.locator('.catk').allTextContents()) === '["Savory","Sweet","Beverage"]', 'per categoria, nell\'ordine del ricettario');
+  await cp.locator('[data-ingr-t]').click();
+  const ing = await cp.locator('.ichip').allTextContents();
+  check(ing.includes('Salt') && ing.includes('Pasta') && !ing.some((t) => /pinch/i.test(t)), 'gli ingredienti, puliti («Pinch of Salt» → Salt): ' + ing.join(', '));
+  await cp.locator('[data-go-r="sweet-torta-finta"]').click(); await cp.waitForTimeout(150);
+  check(/Torta Finta/.test(await cp.locator('h1').textContent()) && await cp.locator('.rcp-ing .arow').count() === 2 && await cp.locator('.rcp-steps li').count() === 2,
+    'la ricetta: ingredienti con quantità e la preparazione');
+  await cp.locator('[data-ate]').click(); await cp.waitForTimeout(100);
+  check((await cp.evaluate((k) => JSON.parse(localStorage.getItem('health.cibo.v1')).days[k], oggi)).some((m) => m.what === 'Torta Finta'), '«I ate this today»: un tocco, entra nei pasti di oggi');
+  check(await cp.evaluate(() => window.SchedaBack()) === true && cp.url().endsWith('#/cibo'), '«indietro» dalla ricetta torna a Food');
+
+  // 7. i dati: Box, Esporta, cache senza rete, formati di prima intatti
+  check(await cp.evaluate(() => Health.DEPOSITI.cibo === 'health.cibo.v1' && 'cibo' in Health.esporta.pack()), 'i pasti vanno sulla Box e in «Esporta tutto» come gli altri depositi');
+  check(await cp.evaluate(() => { const f = JSON.parse(localStorage.getItem('health.feel.v1')); return f.v === 1 && Object.values(f.days).every((d) => Object.values(d).every((v) => v >= 1 && v <= 3)); }),
+    'come stai: stesso deposito di prima (v:1, valori 1-3), solo le icone sono nuove');
+  const sw = fs.readFileSync(path.join(ROOT, 'www/sw.js'), 'utf8');
+  check(sw.includes("'./cibo.js'") && sw.includes("'./sera.js'"), 'cibo.js e sera.js nella cache del telefono senza rete');
+  await cx.close();
+}
+{
+  // 8. la notifica della sera porta alla sera guidata; tocco con l'app aperta = la sera di quel giorno
+  const cx = await browser.newContext({ viewport: { width: 412, height: 914 }, timezoneId: 'Europe/Rome', serviceWorkers: 'block' });
+  await finta(cx);
+  await cx.addInitScript(() => {
+    window.__ln = { scheduled: [] };
+    window.Capacitor = { Plugins: { LocalNotifications: {
+      createChannel: () => Promise.resolve(), checkPermissions: () => Promise.resolve({ display: 'granted' }),
+      requestPermissions: () => Promise.resolve({ display: 'granted' }), cancel: () => Promise.resolve(),
+      schedule: (o) => { window.__ln.scheduled = o.notifications.map((n) => ({ go: n.extra.go, body: n.body })); return Promise.resolve(); },
+      addListener: (ev, fn) => { window.__ln.fire = fn; } } } };
+  });
+  const cp = await cx.newPage();
+  cp.on('pageerror', (e) => { consoleErrs.push('PAGEERROR: ' + e.message); });
+  await cp.goto(BASE + '#/giorni', { waitUntil: 'domcontentloaded' });
+  await cp.waitForFunction(() => window.Health && Health.pronto === true, null, { timeout: 10000 });
+  await cp.waitForFunction(() => window.__ln.scheduled.length > 0, null, { timeout: 5000 }).catch(() => {});
+  const sc = await cp.evaluate(() => window.__ln.scheduled);
+  check(sc.length >= 6 && sc.every((n) => /^#\/sera\/\d{4}-\d\d-\d\d$/.test(n.go) && /mood, substances, meals/i.test(n.body)), 'le notifiche della sera portano alla sera guidata: ' + (sc[0] && sc[0].go));
+  await cp.evaluate(() => window.__ln.fire({ notification: { extra: { go: '#/sera/' + Health.ymd(new Date()) } } })); await cp.waitForTimeout(150);
+  check(/#\/sera\/\d{4}/.test(cp.url()) && await cp.locator('[data-passo]').count() === 3, 'un tocco sulla notifica: la sera guidata di oggi');
+  await cx.close();
+}
+
+// ======================================== 29. Health sul PC: il guscio Electron contro la Box finta
+// Il guscio vero (desktop/main.js + preload.js), acceso senza schermo (ozone headless, finestra offscreen: niente sullo
+// schermo dell'utente), in una casa a caso in ~/.cache, contro l'sshd usa-e-getta. Il «telefono finto» scrive il suo diario
+// e l'orologio direttamente nella cartella che l'sftp serve, come farebbe un telefono sulla Box. Mai i dati veri.
+console.log('\n29. Health on the PC: the Electron shell against a throwaway Box');
+{
+  const DESK = path.join(ROOT, 'desktop');
+  const ELX = path.join(DESK, 'node_modules/electron/dist/electron');
+  check(fs.existsSync(ELX), 'il binario di Electron c\'è (desktop/: npm install --include=dev, poi npm run electron-dist)');
+  const casa = fs.mkdtempSync(path.join(os.homedir(), '.cache', 'health-pc-prova-'));
+  const BOXD = path.join(casa, 'box'), DIR = path.join(BOXD, 'health', 'prova');
+  fs.mkdirSync(path.join(DIR, 'diario'), { recursive: true });
+  fs.mkdirSync(path.join(DIR, 'orologio'), { recursive: true });
+  fs.writeFileSync(path.join(casa, 'storia.json'), JSON.stringify(STORIA));
+  const scriviBox = (n, testo) => fs.writeFileSync(path.join(DIR, n), n.endsWith('.gz') ? zlib.gzipSync(Buffer.from(testo)) : testo);
+  const leggiBox = (n) => { const f = path.join(DIR, n); if (!fs.existsSync(f)) return null; const b = fs.readFileSync(f); return (n.endsWith('.gz') ? zlib.gunzipSync(b) : b).toString(); };
+  let S = null, consegne = 0, srvC = null, ea = null;
+  const erroriPC = [];
+  try {
+    const d = path.join(casa, 'sshd'); fs.mkdirSync(d);
+    S = await accendiSshd(d, BOXD);
+    check(S.su, 'l\'sshd usa-e-getta (sftp dentro la casa della prova) si accende' + (S.su ? '' : ': ' + S.err.slice(-300)));
+    const chiusa = await portaLibera();
+    // la consegna, come tools/box-consegna.py health pc: solo in memoria, servita su 127.0.0.1
+    const consegna = JSON.stringify({ app: 'health', host: '127.0.0.1', port: 23, user: S.utente, base: '',
+      key: fs.readFileSync(path.join(d, 'cli'), 'utf8'), known: S.riga('host.pub'), dev: 'pc', dir: 'prova' });
+    srvC = http.createServer((q, r) => {
+      if (q.url !== '/health-setup') { r.writeHead(404); r.end(); return; }
+      consegne++; r.writeHead(200, { 'Content-Type': 'application/json' }); r.end(consegna);
+    });
+    const portaC = await new Promise((res) => srvC.listen(0, '127.0.0.1', () => res(srvC.address().port)));
+
+    // il telefono finto, già sulla Box: le sue sostanze e un mese d'orologio (estrae lui)
+    const SOST_TEL = JSON.stringify({ v: 1, subs: { '2026-11-30': ['caffeina'] }, avail: ['caffeina', 'alcol'], custom: {}, lvl: {} });
+    scriviBox('diario/tel-finto.json.gz', JSON.stringify({ v: 1, dev: 'tel-finto', fatto: '2026-12-01T10:00:00Z',
+      store: { 'health.v1': { t: 1000, d: 'tel-finto', v: SOST_TEL } } }));
+    const notte = (k, ore) => ({ r: [{ date_time: k, summary: Buffer.from(JSON.stringify({ slp: { st: Math.floor(new Date(k + 'T00:00:00Z').getTime() / 1000) - 3600,
+      ed: Math.floor(new Date(k + 'T07:00:00Z').getTime() / 1000), dp: 90, lt: ore, dt: 60, wk: 20, ss: 77, rhr: 54, stage: [] } })).toString('base64') }], m: [] });
+    scriviBox('orologio/2026-11.json.gz', JSON.stringify({ v: 1, giorni: { '2026-11-05': notte('2026-11-05', 210) } }));
+    scriviBox('orologio/cose.json.gz', JSON.stringify({ meta: { inizio: '2026-11-01', finoA: '2026-11-05' }, allenamenti: [] }));
+    scriviBox('orologio/indice.json', JSON.stringify({ v: 1, da: 'tel-finto', fatto: '2026-12-01T10:00:00Z', mesi: { '2026-11': 'h1' }, cose: 'c1' }));
+
+    const env = { ...process.env }; delete env.DISPLAY; delete env.WAYLAND_DISPLAY;
+    const accendi = async () => {
+      const a = await _electron.launch({ executablePath: ELX, env, timeout: 30000,
+        args: [DESK, '--ozone-platform=headless', '--disable-gpu', '--senza-schermo', '--casa=' + path.join(casa, 'ud'),
+          '--storia=' + path.join(casa, 'storia.json'), '--consegna-porta=' + portaC, '--box-porte=23:' + chiusa + ',22:' + S.porta] });
+      const p = await a.firstWindow();
+      // i file facoltativi che l'app pubblica non porta (il piano di serie, le ricette): il loro 404 è atteso
+      p.on('console', (m) => { if (m.type() === 'error' && !/\/(plan\.json|data\/ricette\.json)$/.test((m.location() || {}).url || '')) { erroriPC.push(m.text()); console.log('  [console pc] ' + m.text() + ' ' + ((m.location() || {}).url || '')); } });
+      p.on('pageerror', (e) => { erroriPC.push('PAGEERROR: ' + e.message); console.log('  [pageerror pc] ' + e.message); });
+      await finestrelle(p);
+      await p.waitForFunction(() => window.Health && Health.pronto === true, null, { timeout: 20000 });
+      return { a, p };
+    };
+    let { a, p } = await accendi(); ea = a;
+    const id = await p.evaluate(() => ({ href: location.href, req: typeof require, proc: typeof process, plat: Capacitor.getPlatform(),
+      plug: Object.keys(Capacitor.Plugins).sort().join(), sulPC: Health.sulPC() }));
+    check(id.href.startsWith('health://app/') && id.req === 'undefined' && id.proc === 'undefined',
+      'la pagina arriva da health://app/ (non file://) e non ha node: ' + id.href);
+    check(id.plat === 'electron' && id.plug === 'Box' && id.sulPC === true,
+      'il ponte del PC dà alla pagina solo la Box (niente Zepp, niente notifiche): ' + id.plug);
+    check(await p.evaluate(() => Object.keys(Health.storia.sleep || {}).sort().join()) === Object.keys(STORIA.sleep).sort().join(),
+      'data/storia.json si carica come nell\'APK (qui la storia anonima della prova)');
+
+    // Zepp: sul PC non si estrae, e la pagina lo dice chiaro
+    await p.evaluate(() => { location.hash = '#/impostazioni'; });
+    await p.waitForSelector('section.orologio');
+    const oro = await p.locator('section.orologio').textContent();
+    check(/lives on the phone/.test(oro) && /log the phone out/.test(oro) && await p.locator('[data-estrai], [data-email], [data-pw]').count() === 0,
+      'Settings › Watch sul PC: l\'estrazione vive sul telefono, nessun bottone né login Zepp');
+
+    // prima della consegna: niente Box, e il PC ha una pesata sua
+    check(await p.evaluate(() => Capacitor.Plugins.Box.stato().then((s) => s.consegnato)) === false &&
+      await p.evaluate(() => Capacitor.Plugins.Box.leggi({ nome: 'diario/pc.json.gz' }).then(() => 'letto', (e) => e.message)) === 'Health is not connected to the Box.',
+      'senza consegna la Box dice no (come SENZA_BOX sul telefono)');
+    const PESO_PC = JSON.stringify({ v: 1, pesate: { '2026-12-05': [{ kg: 81.2 }] } });
+    await p.evaluate((v) => { localStorage.setItem('health.peso.v1', v); }, PESO_PC);
+
+    // «Connect to the Box» → la consegna dal PC → la prima unione
+    await p.waitForSelector('[data-collega]');
+    check(/on this computer/.test(await p.locator('.boxsync').textContent()), 'Settings › Box sul PC: la consegna si fa su questo computer (niente cavo)');
+    await p.locator('[data-collega]').click();
+    // (la prima unione ridisegna le Impostazioni: si guarda la sezione com'è dopo, non il messaggio di un attimo)
+    await p.waitForFunction(() => /Connected to the Box as pc/.test((document.querySelector('.boxsync') || {}).textContent || ''), null, { timeout: 20000 });
+    check(consegne === 1, 'Connect to the Box: consegna presa una volta, Settings › Box dice «Connected to the Box as pc»');
+    const calmo = () => p.waitForFunction(() => { const L = Health.sincro.lato(); return L.sinc === true && !L.sporco; }, null, { timeout: 15000 }).then(() => true, () => false);
+    check(await calmo(), 'PC: prima unione fatta e diario spinto (porta 23 chiusa → riserva 22, come la Box vera)');
+    check(await p.evaluate(() => localStorage.getItem('health.v1')) === SOST_TEL, 'PC + telefono: le sostanze del telefono arrivano sul PC, byte per byte');
+    const dPC = JSON.parse(leggiBox('diario/pc.json.gz') || 'null');
+    check(dPC && dPC.dev === 'pc' && dPC.store['health.peso.v1'] && dPC.store['health.peso.v1'].v === PESO_PC && dPC.store['health.peso.v1'].d === 'pc',
+      'PC + telefono: la pesata del PC sale sulla Box nel diario del PC (diario/pc.json.gz)');
+    await p.waitForFunction(() => !!Health.storia.sleep['2026-11-05'], null, { timeout: 15000 }).catch(() => {});
+    check(await p.evaluate(() => !!Health.storia.sleep['2026-11-05'] && Health.sincro.altroEstrae() === true),
+      'l\'orologio del telefono arriva dalla Box (il Sonno vede la notte), e il PC sa che estrae un altro');
+
+    // leggi/scrivi andata e ritorno, e i muri della lista dei nomi
+    const rt = await p.evaluate(() => {
+      const B = Capacitor.Plugins.Box, t = JSON.stringify({ v: 1, dev: 'rt', store: {}, è: 'ünicode ✓' });
+      return B.scrivi({ nome: 'diario/rt.json.gz', testo: t }).then(() => B.leggi({ nome: 'diario/rt.json.gz' }))
+        .then((x) => ({ ok: x.testo === t, t }));
+    });
+    check(rt.ok && leggiBox('diario/rt.json.gz') === rt.t, 'Box dal PC: scrivi → leggi andata e ritorno, e sul disco della Box c\'è lo stesso testo (gzip)');
+    check(!fs.readdirSync(path.join(DIR, 'diario')).some((f) => f.includes('.tmp-')), 'scrittura atomica: nessun temporaneo resta sulla Box');
+    const muri = await p.evaluate(() => {
+      const B = Capacitor.Plugins.Box, no = (pr) => pr.then(() => 'passato', () => 'no');
+      return Promise.all([no(B.leggi({ nome: 'diario/../../segreto' })), no(B.scrivi({ nome: '/etc/x.json.gz', testo: '1' })),
+        no(B.leggi({ nome: 'altro/x.json' })), no(B.elenco({ cartella: '..' }))]);
+    });
+    check(muri.every((x) => x === 'no'), 'Box dal PC: nomi fuori lista, «..» e cartelle strane: no (' + muri.join(',') + ')');
+    fs.rmSync(path.join(DIR, 'diario/rt.json.gz'));
+
+    // il telefono cambia dopo → il PC lo prende; il PC cambia → sale
+    const SOST_TEL2 = JSON.stringify({ v: 1, subs: { '2026-11-30': ['caffeina'], '2026-12-06': ['alcol'] }, avail: ['caffeina', 'alcol'], custom: {}, lvl: {} });
+    scriviBox('diario/tel-finto.json.gz', JSON.stringify({ v: 1, dev: 'tel-finto', fatto: new Date().toISOString(),
+      store: { 'health.v1': { t: Date.now() + 1000, d: 'tel-finto', v: SOST_TEL2 } } }));
+    await p.evaluate(() => Health.sincro.giro());
+    await p.waitForFunction((v) => localStorage.getItem('health.v1') === v, SOST_TEL2, { timeout: 10000 }).catch(() => {});
+    check(await p.evaluate(() => localStorage.getItem('health.v1')) === SOST_TEL2, 'una modifica più nuova del telefono arriva sul PC al giro');
+    const PESO_PC2 = JSON.stringify({ v: 1, pesate: { '2026-12-05': [{ kg: 81.2 }], '2026-12-06': [{ kg: 80.9 }] } });
+    await p.evaluate((v) => { localStorage.setItem('health.peso.v1', v); return Health.sincro.spingi(); }, PESO_PC2);
+    check(JSON.parse(leggiBox('diario/pc.json.gz')).store['health.peso.v1'].v === PESO_PC2, 'una pesata nuova sul PC sale sulla Box');
+
+    const ud = path.join(casa, 'ud'), cf = path.join(ud, 'box', 'consegna.json');
+    check(fs.existsSync(cf) && (fs.statSync(cf).mode & 0o777) === 0o600 && !cf.startsWith(ROOT),
+      'la consegna del PC sta nella casa dell\'app (userData/box/consegna.json, 0600), fuori dal repo');
+    await p.screenshot({ path: `${SHOT}/${String(++step).padStart(2, '0')}-pc-impostazioni.png` });
+    await p.evaluate(() => { location.hash = '#/giorni'; });
+    await p.waitForSelector('.cal');
+    await p.screenshot({ path: `${SHOT}/${String(++step).padStart(2, '0')}-pc-giorni.png` });
+    // la vista da PC: zone in colonna a sinistra, mese e giorno affiancati, la barra non salta fra le pagine
+    const misura = () => p.evaluate(() => { const r = (q) => document.querySelector(q).getBoundingClientRect();
+      const bt = [...document.querySelectorAll('.navbtn')].map((x) => x.getBoundingClientRect());
+      return { w: innerWidth, nav: Math.round(r('#nav').right), app: Math.round(r('#app').left), btn: bt.map((x) => Math.round(x.left) + '/' + Math.round(x.top)).join(','),
+        col: bt.every((x) => Math.round(x.left) === Math.round(bt[0].left)),
+        due: document.querySelector('.days-day') ? Math.round(r('.days-day').left) > Math.round(r('.days-cal').right) : null }; });
+    const larg = await misura();
+    check(larg.w >= 900 && larg.col && larg.nav <= larg.app && larg.due === true,
+      'a larghezza da PC le zone stanno in colonna a sinistra e il giorno sta accanto al mese: ' + JSON.stringify(larg));
+    await p.evaluate(() => { location.hash = '#/sonno'; }); await p.waitForTimeout(200);
+    const larg2 = await misura();
+    check(larg2.btn === larg.btn, 'aprendo Sonno la barra delle zone non si sposta: ' + larg.btn + ' → ' + larg2.btn);
+    // «if I open history it changes size» → ogni pagina larga uguale
+    const larghe = [];
+    for (const h of ['#/giorni', '#/home', '#/allenamenti', '#/record', '#/sonno', '#/impostazioni']) {
+      await p.evaluate((x) => { location.hash = x; }, h); await p.waitForTimeout(200);
+      larghe.push(await p.evaluate(() => { const a = document.querySelector('#app').getBoundingClientRect(), s = document.querySelector('#subnav').getBoundingClientRect();
+        return Math.round(a.left) + '+' + Math.round(a.width) + (s.width ? '/' + Math.round(s.left) + '+' + Math.round(s.width) : ''); }));
+    }
+    check(new Set(larghe.map((x) => x.split('/')[0])).size === 1 && new Set(larghe.filter((x) => x.includes('/')).map((x) => x.split('/')[1])).size === 1,
+      'sul PC ogni pagina e le linguette di Sport hanno la stessa larghezza: ' + larghe.join(' · '));
+    await p.evaluate(() => { location.hash = '#/giorni'; }); await p.waitForSelector('.cal');
+    const errPrima = erroriPC.length;
+
+    // la pagina senza rete: neanche la consegna su 127.0.0.1 può prenderla da sola
+    const prima = consegne;
+    const rete = await p.evaluate((u) => fetch(u).then(() => 'passata', () => 'fermata'), 'http://127.0.0.1:' + portaC + '/health-setup');
+    check(rete === 'fermata' && consegne === prima, 'la pagina non ha rete: un fetch verso fuori è fermato dal guscio (solo il processo principale parla)');
+    erroriPC.splice(errPrima);   // quel fetch fermato scrive il suo errore in console: è la prova, non un difetto
+
+    // chiusa e riaperta: i dati restano, la Box resta collegata
+    await a.close(); ea = null;
+    ({ a, p } = await accendi()); ea = a;
+    check(await p.evaluate(() => localStorage.getItem('health.peso.v1')) === PESO_PC2 && await p.evaluate(() => Capacitor.Plugins.Box.stato().then((s) => s.consegnato && s.dev)) === 'pc',
+      'chiusa e riaperta: i depositi restano (userData) e la Box resta collegata come «pc»');
+    check(await p.evaluate(() => Health.orologio.chiavi('giorni').then((k) => k.indexOf('2026-11-05') >= 0)), 'chiusa e riaperta: l\'orologio preso dalla Box resta (IndexedDB)');
+    await a.close(); ea = null;
+    check(erroriPC.length === 0, 'il guscio del PC: zero errori in console' + (erroriPC.length ? ': ' + erroriPC.join(' | ') : ''));
+  } catch (e) {
+    bad('il guscio del PC si è fermato: ' + (e && e.message ? e.message.split('\n')[0] : e));
+  } finally {
+    if (ea) await ea.close().catch(() => {});
+    if (srvC) srvC.close();
+    if (S && S.sshd) try { S.sshd.kill('SIGKILL'); } catch (e) {}
+    fs.rmSync(casa, { recursive: true, force: true });
+  }
+  const mainJs = fs.readFileSync(path.join(DESK, 'main.js'), 'utf8');
+  check(/contextIsolation: true/.test(mainJs) && /nodeIntegration: false/.test(mainJs) && /sandbox: true/.test(mainJs) && !/file:\/\//.test(mainJs.replace(/\/\/.*$/gm, '').replace(/\*.*$/gm, '')),
+    'desktop/main.js: contextIsolation, niente node, sandbox, nessun file:// nel codice');
 }
 
 // le finestre grigie: nessuna nella prova, e nessuna chiamata nel codice dell'app

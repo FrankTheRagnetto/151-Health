@@ -31,19 +31,54 @@
 var H = window.Health, d2 = H.d2, esc = H.esc;
 var TOL = 600;                       // secondi di tolleranza per lato
 
-function clock(ts) { var d = new Date(ts * 1000); return d2(d.getHours()) + ':' + d2(d.getMinutes()); }
+function clock(ts) { return H.ora(ts * 1000); }
 function mins(a, b) { return Math.max(0, Math.round((b - a) / 60)); }
-function durTxt(m) { return m >= 60 ? Math.floor(m / 60) + 'h ' + d2(m % 60) : m + ' min'; }
+function durTxt(m) { return H.durata(m); }   // una durata, un modo (giorni.js)
 /** Il nome dello sport: dal codice (sport-tipi.js, inglese dal 20/10), così anche i nomi
  *  italiani già salvati nel passato si leggono in inglese; il nome salvato è il ripiego. */
-function sname(w) { var t = window.SPORT_TIPI; return (t && t[String(w[2])]) || w[3]; }
+function sname(w) { var n = nomeSuo(w[0]); if (n) return n; var t = window.SPORT_TIPI; return (t && t[String(w[2])]) || w[3]; }
+
+/* --- il nome che l'utente dà a una registrazione dell'orologio ---
+ * Deposito `health.sport.nomi.v1` { v: 1, nomi: { '<inizio_s>': 'Nome' } }, scritto da un altro programma
+ * collegato alla stessa Box (diario/machine): arriva con sincro.js come da un altro telefono. Vince sul nome
+ * del codice ovunque Health lo mostra (sname). Va sulla Box e in «Esporta tutto». */
+var NAMEKEY = 'health.sport.nomi.v1', NOMI = null;
+function nomeSuo(t) {
+  if (!NOMI) {
+    try { NOMI = JSON.parse(localStorage.getItem(NAMEKEY)); } catch (e) { NOMI = null; }
+    if (!NOMI || NOMI.v !== 1 || !NOMI.nomi || typeof NOMI.nomi !== 'object') NOMI = { v: 1, nomi: {} };
+  }
+  var n = NOMI.nomi[String(t)];
+  return typeof n === 'string' && n.trim() ? n.trim() : '';
+}
+(H.ricarica = H.ricarica || {})[NAMEKEY] = function () { NOMI = null; };   // dopo un arrivo dalla Box (sincro.js)
 function km(m) { return (m / 1000).toFixed(1) + ' km'; }
-function day(ts) { var d = new Date(ts * 1000); return H.GIORNI[d.getDay()] + ' ' + d.getDate() + ' ' + H.MESI[d.getMonth()] + ' ' + d.getFullYear(); }
+function day(ts) { return H.dataLunga(new Date(ts * 1000)); }
+
+/* --- le registrazioni dell'orologio che l'utente ha tolto perché false ---------------------------------------------
+ * Deposito `health.sport.no.v1` { v: 1, no: { '<inizio_s>': 'AAAA-MM-GGTHH:MM…' } }: la data in cui l'hai tolta.
+ * La registrazione resta nel grezzo dell'orologio (un'estrazione nuova la riporta), qui si salta per sempre:
+ * calendario, History, unione con la palestra. Va sulla Box e in «Esporta tutto» come gli altri depositi. */
+var NOKEY = 'health.sport.no.v1', NO = null;
+function noLoad() {
+  try { NO = JSON.parse(localStorage.getItem(NOKEY)); } catch (e) { NO = null; }
+  if (!NO || NO.v !== 1 || !NO.no || typeof NO.no !== 'object') NO = { v: 1, no: {} };
+}
+function noSave() {
+  try { localStorage.setItem(NOKEY, JSON.stringify(NO)); if (H.sincro) H.sincro.segna(NOKEY); return true; } catch (e) { return false; }
+}
+(H.ricarica = H.ricarica || {})[NOKEY] = function () { NO = null; };   // dopo un arrivo dalla Box (sincro.js)
+/** Le registrazioni dell'orologio, senza quelle tolte. L'UNICA porta per leggerle. */
+function watch() {
+  if (!NO) noLoad();
+  return H.storia.sport.filter(function (w) { return !NO.no[w[0]]; });
+}
+H.watchAll = watch;
 
 /** La registrazione dell'orologio che appartiene a un allenamento della Scheda (ms → riga o null). */
 H.watchFor = function (startMs, endMs) {
   var a = Math.floor(startMs / 1000) - TOL, b = Math.floor((endMs || startMs) / 1000) + TOL, best = null, ov = 0;
-  H.storia.sport.forEach(function (w) {
+  watch().forEach(function (w) {
     var o = Math.min(b, w[1]) - Math.max(a, w[0]);
     if (o > ov) { ov = o; best = w; }
   });
@@ -83,7 +118,6 @@ H.watchCard = function (w) {
  * e i minuti senza misura sono grigi.
  */
 var GAP = 3;
-function hm(ms) { var d = new Date(ms); return d2(d.getHours()) + ':' + d2(d.getMinutes()); }
 
 /** Il disegno, puro: punti [[ms,bpm]], o = { from, to, session:[a,b]|null, watch:[a,b]|null, sets:[{t0,t1,ex}] }. */
 function timelineSVG(pts, o) {
@@ -140,7 +174,7 @@ function timelineSVG(pts, o) {
   // le ore, sotto
   var every = span > 3 * 3600000 ? 3600000 : span > 80 * 60000 ? 30 * 60000 : 15 * 60000;
   for (var h0 = Math.ceil(a / every) * every; h0 <= b; h0 += every) {
-    g.push('<text class="tl-x" x="' + X(h0) + '" y="' + (HT - 3) + '">' + hm(h0) + '</text>');
+    g.push('<text class="tl-x" x="' + X(h0) + '" y="' + (HT - 3) + '">' + H.ora(h0) + '</text>');
   }
   return '<svg class="tl" viewBox="0 0 ' + W + ' ' + HT + '" role="img" aria-label="heart rate minute by minute">' + g.join('') + '</svg>';
 }
@@ -174,7 +208,8 @@ H.timeline = function (box, o, onPts) {
     if (!r || !r.punti.length) {
       box.innerHTML = '<div class="kick">Heart rate, minute by minute</div><p class="sub small" data-tl-none>' +
         (r && r.giorni ? 'The watch did not measure your heart rate during this time.' :
-         'This phone has no minute-by-minute watch data for this day: get it with "Extract watch data" in Settings.') + '</p>';
+         (H.sulPC() ? 'This computer has no minute-by-minute watch data for this day: it arrives from the phone through the Box.' :
+         'This phone has no minute-by-minute watch data for this day: get it with "Extract watch data" in Settings.')) + '</p>';
       if (onPts) onPts([]);
       return;
     }
@@ -202,26 +237,15 @@ H.timeline = function (box, o, onPts) {
     if (onPts) onPts([]);
   });
 };
-H.timelineSVG = timelineSVG;
 H.setHr = setHr;
-H.hm = hm;
 
 /**
  * Tutte le sedute, dalla più vecchia: { start (ms), title, sub, value, tone, go }.
  * Si rifà a ogni richiesta (sono pochi millesimi): niente copie da tenere in pari.
  */
-/* Che sport è, per il disegnino nella casella: dal tipo dell'orologio (Zepp). */
-var KIND = { 16: 'gym', 24: 'gym', 52: 'gym', 21: 'gym', 130: 'gym', 149: 'gym',
-             1: 'run', 7: 'run', 8: 'run', 6: 'walk', 22: 'walk',
-             9: 'bike', 10: 'bike', 143: 'bike', 14: 'swim', 15: 'swim', 157: 'swim' };
-var ICON = {
-  gym:  '<path d="M6.5 6.5v11M3.5 9v6M17.5 6.5v11M20.5 9v6M6.5 12h11"/>',
-  run:  '<circle class="f" cx="15" cy="4.2" r="2.2"/><path d="M8.5 9.2l3.5-1.8 3.2 2.2 1.6 3 3 1M12 7.4l-1.8 5.6 3.6 3-1 5.2M10.2 13l-3 4H3.6"/>',
-  walk: '<circle class="f" cx="13" cy="4.2" r="2.2"/><path d="M11.5 8l-1.5 6 3 3 1 4.5M10 14l-2 7M11.5 8l3.5 3.5 3 1M11.5 8L8 10.5V14"/>',
-  bike: '<circle cx="5.5" cy="16.5" r="3.8"/><circle cx="18.5" cy="16.5" r="3.8"/><path d="M5.5 16.5l4-7.5h6M12 9l-2.5 7.5M15.5 9l3 7.5M14 6h3"/>',
-  swim: '<circle class="f" cx="17" cy="6.5" r="2.2"/><path d="M2.5 18c2 0 2-1.3 4-1.3s2 1.3 4 1.3 2-1.3 4-1.3 2 1.3 4 1.3 2-1.3 3-1.3M5 13.5l4.5-4 3.5 3 3-2"/>',
-  other:'<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/>'
-};
+/* Che sport è, per il disegnino nella casella: dal tipo dell'orologio (Zepp).
+ * Il set (tipo → famiglia → disegno) sta in sport-icone.js. */
+var KIND = H.SPORT_KIND, ICON = H.SPORT_ICON;
 function icon(kind, pr) {
   return '<svg class="ic' + (pr ? ' rec' : '') + '" viewBox="0 0 24 24" aria-hidden="true">' + (ICON[kind] || ICON.other) + '</svg>';
 }
@@ -230,9 +254,11 @@ function sessions() {
   var pal = (H.palestra ? H.palestra() : []).map(function (p) { p.kind = 'gym'; return p; });
   // «My workouts» (mine.js): le sedute dell'utente stanno con la palestra, e prendono l'orologio come lei
   if (H.mine) pal = pal.concat(H.mine.sedute());
+  // la cyclette (bici.js): la foto dello schermo finale, unita all'orologio come la palestra
+  if (H.bici) pal = pal.concat(H.bici.sedute());
   var used = pal.map(function (p) { return p.watch; }).filter(Boolean);
   var out = pal.slice();
-  H.storia.sport.forEach(function (w) {
+  watch().forEach(function (w) {
     if (used.indexOf(w) !== -1) return;
     out.push({
       start: w[0] * 1000, end: w[1] * 1000, title: sname(w),
@@ -262,7 +288,7 @@ H.wireNav = function (app, go) {
 };
 
 H.area({
-  id: 'sport', label: 'Sport', color: 'var(--sport)', sign: 'A',
+  id: 'sport', color: 'var(--sport)',
   // il quadratino: un disegnino per allenamento, al massimo due (le camminate
   // per ultime, prima i più lunghi); oro se quel giorno c'è un record
   cell: function (k, its) {
@@ -287,14 +313,23 @@ H.area({
 /* --- una seduta dell'orologio -------------------------------------------- */
 H.page('sport', function (app, go, parts) {
   var t = +parts[1], w = null;
-  H.storia.sport.forEach(function (x) { if (x[0] === t) w = x; });
+  watch().forEach(function (x) { if (x[0] === t) w = x; });
   if (!w) { go('#/allenamenti'); return; }
   app.innerHTML = H.sessionNav('#/sport/' + w[0]) +
     '<h1>' + esc(sname(w)) + '</h1><p class="sub">' + day(w[0]) + ' · ' + clock(w[0]) + ' → ' + clock(w[1]) + '</p>' +
     '<div class="card">' + facts(w) + '</div>' +
     '<div class="card tlcard" data-tl></div>' +
-    '<p class="sub">from the watch</p>';
+    '<p class="sub">from the watch</p>' +
+    '<button class="btn danger" data-no>Not a real workout · remove it</button>';
   H.wireNav(app, go);
+  app.querySelector('[data-no]').onclick = function () {
+    H.ask('Remove ' + sname(w) + ' of ' + day(w[0]) + '?\nIt goes away from your days and History, on every device, and stays away when the watch is read again.', 'Remove', function () {
+      if (!NO) noLoad();
+      NO.no[w[0]] = new Date().toISOString();
+      if (!noSave()) { H.say('The phone memory is full: nothing was removed.'); noLoad(); return; }
+      go(H.ret || '#/allenamenti');
+    }, true);
+  };
   H.timeline(app.querySelector('[data-tl]'), { from: w[0] * 1000 - 300000, to: w[1] * 1000 + 300000,
     session: [w[0] * 1000, w[1] * 1000], watch: null });
 }, 'sport');
@@ -302,12 +337,15 @@ H.page('sport', function (app, go, parts) {
 /* --- tutte le sedute, dalla più nuova ------------------------------------ */
 var shown = 40;
 H.page('allenamenti', function (app, go) {
-  var all = sessions().slice().reverse(), last = '', out = '<h1>Workouts</h1>';
+  // History: i record in cima, poi ogni seduta dalla più nuova
+  var all = sessions().slice().reverse(), last = '', out = '<h1>History</h1>' +
+    '<button class="btn" data-go-rec>Personal records ›</button>';
   if (!all.length) {
     app.innerHTML = out + '<div class="empty">No workouts yet.</div>';
+    app.querySelector('[data-go-rec]').onclick = function () { go('#/record'); };
     return;
   }
-  out += '<p class="sub">' + all.length + ' sessions · gym and watch</p>';
+  out += '<p class="sub">' + all.length + (all.length === 1 ? ' session' : ' sessions') + ' · gym, your workouts, stretching and the watch</p>';
   all.slice(0, shown).forEach(function (s, i) {
     var d = new Date(s.start), m = H.MESI[d.getMonth()] + ' ' + d.getFullYear();
     if (m !== last) { out += (last ? '</div>' : '') + '<h2>' + m + '</h2><div class="card daylist">'; last = m; }
@@ -318,10 +356,18 @@ H.page('allenamenti', function (app, go) {
   });
   out += '</div>';
   if (all.length > shown) out += '<button class="btn ghost" data-more>Show more</button>';
+  if (!NO) noLoad();
+  var tolte = Object.keys(NO.no).length;
+  if (tolte) out += '<button class="btn ghost" data-back-no>' + tolte + (tolte === 1 ? ' watch recording' : ' watch recordings') + ' removed as not real · bring back</button>';
   app.innerHTML = out;
   app.querySelectorAll('.dline').forEach(function (b) {
     b.onclick = function () { go(all[+b.dataset.i].go); };
   });
+  app.querySelector('[data-go-rec]').onclick = function () { go('#/record'); };
+  var nb = app.querySelector('[data-back-no]');
+  if (nb) nb.onclick = function () {
+    H.ask('Bring back the watch recordings you removed?', 'Bring back', function () { NO.no = {}; noSave(); H.pages.allenamenti(app, go); });
+  };
   var more = app.querySelector('[data-more]');
   if (more) more.onclick = function () { var y = window.scrollY; shown += 80; H.pages.allenamenti(app, go); window.scrollTo(0, y); };
 }, 'sport');

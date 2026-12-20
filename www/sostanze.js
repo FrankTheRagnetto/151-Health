@@ -76,8 +76,6 @@ function dayLevel(ids) {
   ids.forEach(function (id) { n[lvlOf(id)]++; });
   return n.bad || n.mid >= 3 ? 'bad' : n.mid ? 'mid' : 'ok';
 }
-// la spunta disegnata, non un carattere (niente simboli che il telefono può trasformare in emoji)
-var TICK = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 var SERA = { h: 21, m: 30 };          // l'avviso di base
 
 var D = load();
@@ -91,9 +89,10 @@ function load() {
   return o;
 }
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(D)); }
+  try { localStorage.setItem(KEY, JSON.stringify(D)); if (H.sincro) H.sincro.segna(KEY); }
   catch (e) { /* memoria piena: la palestra lo dice già col suo avviso */ }
 }
+(H.ricarica = H.ricarica || {})[KEY] = function () { D = load(); };   // dopo un arrivo dalla Box (sincro.js)
 function labelOf(id) { return (CAT[id] && CAT[id].label) || D.custom[id] || id; }
 function today() { return H.ymd(new Date()); }
 
@@ -134,12 +133,12 @@ function lastBefore(id, k) {
 }
 function short(k) {
   var d = new Date(k + 'T12:00:00');
-  return d.getDate() + ' ' + H.MESI[d.getMonth()].slice(0, 3) + (d.getFullYear() !== new Date().getFullYear() ? ' ' + d.getFullYear() : '');
+  return H.dataCorta(d);
 }
 
 /* --- nel calendario: il puntino e il riquadro ----------------------------- */
 H.area({
-  id: 'sostanze', label: 'Substances', color: 'var(--sub)', sign: '+',
+  id: 'sostanze', color: 'var(--sub)',
   days: function () {
     var out = {};
     Object.keys(D.subs).forEach(function (k) {
@@ -170,15 +169,14 @@ function day(k, redraw, go) {
   var list = D.avail.slice();
   sel.forEach(function (id) { if (list.indexOf(id) === -1) list.push(id); });
   var dd = new Date(k + 'T12:00:00');
-  var name = (k === today() ? 'Today, ' : '') + H.GIORNI[dd.getDay()] + ' ' + dd.getDate() + ' ' + H.MESI[dd.getMonth()] +
-    (dd.getFullYear() !== new Date().getFullYear() ? ' ' + dd.getFullYear() : '');
+  var name = (k === today() ? 'Today, ' : '') + H.dataLunga(dd);
   function draw(box) {
     var html = '<div class="kick">Substances · one tap to tick</div><h2 class="pop-t">' + esc(name) + '</h2>' +
       (list.length ? '<div class="subs">' : '<p class="sub">No substances available: pick them in Settings.</p>');
     list.forEach(function (id) {
       var on = sel.indexOf(id) !== -1, last = lastBefore(id, k), gone = D.avail.indexOf(id) === -1;
       html += '<button class="sbt' + (on ? ' on' : '') + '" data-id="' + esc(id) + '" aria-pressed="' + on + '">' +
-        '<span class="c">' + (on ? TICK : '') + '</span><b>' + esc(labelOf(id)) + '</b>' +
+        '<span class="c">' + (on ? H.kit.TICK : '') + '</span><b>' + esc(labelOf(id)) + '</b>' +
         '<small>' + (gone ? 'no longer available' : last ? 'last: ' + short(last) : '—') + '</small></button>';
     });
     if (list.length) html += '</div>';
@@ -203,6 +201,45 @@ function day(k, redraw, go) {
   }
   H.pop('', draw);
 }
+
+/* --- la parte «Substances» della sera guidata (sera.js) --------------
+ * Le stesse spunte della finestrella, ma ogni tocco salva subito (niente «Conferma» da dimenticare la sera).
+ * «Nothing today» segna la lista vuota = «niente», come «Confirm: nothing». */
+function lista(k) {
+  var cur = dayOf(k), sel = cur ? cur.ids : [], list = D.avail.slice();
+  sel.forEach(function (id) { if (list.indexOf(id) === -1) list.push(id); });
+  var html = '<div class="sera-subs" data-sera-subs="' + esc(k) + '">' +
+    (list.length ? '<div class="subs">' : '<p class="sub">No substances available: pick them in Settings.</p>');
+  list.forEach(function (id) {
+    var on = sel.indexOf(id) !== -1, last = lastBefore(id, k);
+    html += '<button class="sbt' + (on ? ' on' : '') + '" data-id="' + esc(id) + '" aria-pressed="' + on + '">' +
+      '<span class="c">' + (on ? H.kit.TICK : '') + '</span><b>' + esc(labelOf(id)) + '</b>' +
+      '<small>' + (last ? 'last: ' + short(last) : '—') + '</small></button>';
+  });
+  if (list.length) html += '</div>';
+  var niente = cur && !cur.ids.length;
+  return html + '<button class="btn ghost sera-none' + (niente ? ' on' : '') + '" data-none aria-pressed="' + niente + '"' +
+    (cur && cur.ids.length ? ' disabled' : '') + '>' + (niente ? 'Logged: nothing today' : 'Nothing today') + '</button></div>';
+}
+function listaWire(root, redraw) {
+  var box = root.querySelector('[data-sera-subs]');
+  if (!box) return;
+  var k = box.dataset.seraSubs;
+  box.querySelectorAll('[data-id]').forEach(function (b) {
+    b.onclick = function () {
+      var cur = dayOf(k), sel = cur ? cur.ids.slice() : [], i = sel.indexOf(b.dataset.id);
+      if (i === -1) sel.push(b.dataset.id); else sel.splice(i, 1);
+      D.subs[k] = sel; save(); evening(); redraw();
+      if (navigator.vibrate) navigator.vibrate(8);
+    };
+  });
+  box.querySelector('[data-none]').onclick = function () {
+    var cur = dayOf(k);
+    if (cur && !cur.ids.length) delete D.subs[k]; else D.subs[k] = [];
+    save(); evening(); redraw();
+  };
+}
+H.sostanze = { segnato: function (k) { return !!dayOf(k); }, lista: lista, listaWire: listaWire };
 
 /* --- #/sostanze[/AAAA-MM-GG]: la strada della notifica --------------------
  * Non è più una pagina: apre il calendario su quel giorno con la sua
@@ -296,7 +333,7 @@ function plugin() {
 var ready = null;
 function prepare(LN) {
   if (ready) return ready;
-  ready = LN.createChannel({ id: 'sera', name: 'Evening', description: 'What did you take today?',
+  ready = LN.createChannel({ id: 'sera', name: 'Evening', description: 'How was today?',
                              importance: 2, visibility: 0, vibration: false })
     .catch(function () {})
     .then(function () { return LN.checkPermissions(); })
@@ -333,9 +370,10 @@ function programma(LN) {
       for (var j = 0; j < 8; j++) {
         var at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + j, t.h, t.m, 0);
         if (at <= now) continue;
-        if (j === 0 && dayOf(H.ymd(now))) continue;      // oggi già segnato: stasera niente
-        list.push({ id: 151000 + j, channelId: 'sera', title: '151 Health', body: 'What did you take today?',
-                    schedule: { at: at, allowWhileIdle: true }, isExactNotification: false, extra: { go: '#/sostanze/' + H.ymd(at) } });
+        if (j === 0 && H.sera && !H.sera.manca(H.ymd(now)).length) continue;   // oggi già segnato tutto: stasera niente
+        // un tocco apre la sera guidata di quel giorno (sera.js)
+        list.push({ id: 151000 + j, channelId: 'sera', title: '151 Health', body: 'How was today? Mood, substances, meals.',
+                    schedule: { at: at, allowWhileIdle: true }, isExactNotification: false, extra: { go: '#/sera/' + H.ymd(at) } });
         if (list.length >= 7) break;
       }
       return list.length ? LN.schedule({ notifications: list }) : null;
@@ -352,7 +390,7 @@ H.settings.push(function (box) {
   function draw() {
     var t = seraOf();
     box.className = 'sera';
-    box.innerHTML = '<h2>Evening reminder</h2><p class="sub">Every evening the phone asks what you took today ' +
+    box.innerHTML = '<h2>Evening reminder</h2><p class="sub">Every evening the phone asks how the day went: mood, substances, meals ' +
       '(not if today is already logged).</p><div class="card avail"><div class="arow"><b>Time</b>' +
       '<span class="sera-t" data-sera-t>' + hhmm(t) + '</span></div>' +
       '<div class="sera-k">' +
@@ -379,7 +417,7 @@ H.settings.push(function (box) {
   if (!LN) return;
   LN.addListener('localNotificationActionPerformed', function (a) {
     var g = a && a.notification && a.notification.extra && a.notification.extra.go;
-    location.hash = g || '#/sostanze';
+    location.hash = g || '#/sera';
   });
 })();
 

@@ -256,6 +256,14 @@ export function makeFixtures(dir = path.join(HERE, 'fixtures')) {
   plan.importedAt = '2027-02-01T09:00:00.000Z';
   for (const [name, img] of Object.entries(imgs)) fs.writeFileSync(path.join(dir, 'img', name), Buffer.from(img.bytes));
   fs.writeFileSync(path.join(dir, 'plan.json'), JSON.stringify(plan, null, 1));
+  // Food: three made-up recipes, in the format tools/ricette.py writes
+  fs.writeFileSync(path.join(dir, 'ricette.json'), JSON.stringify({ v: 1, fatto: '2026-01-02T10:00:00+01:00', ricette: [
+    { id: 'savory-pasta-prova', nome: 'Pasta Prova', cat: 'Savory', info: { time: '15 min', cost: '€' },
+      ing: [{ n: 'Pasta', q: '100g' }, { n: 'Pinch of Salt', q: '' }, { n: 'Tomato', q: '2' }], passi: ['Boil the water.', 'Cook the pasta.'] },
+    { id: 'sweet-torta-finta', nome: 'Torta Finta', cat: 'Sweet', info: { time: '40 min' },
+      ing: [{ n: 'Flour', q: '200g' }, { n: 'Eggs', q: '2' }], passi: ['Mix.', 'Bake.'] },
+    { id: 'beverage-succo-finto', nome: 'Succo Finto', cat: 'Beverage', info: {}, ing: [{ n: 'Orange', q: '3' }], passi: [] },
+  ] }));
   return { dir, two, one, plan: path.join(dir, 'plan.json'), img: path.join(dir, 'img') };
 }
 

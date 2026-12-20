@@ -50,14 +50,14 @@ function load() {
   return o;
 }
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(D)); return true; } catch (e) { return false; }
+  try { localStorage.setItem(KEY, JSON.stringify(D)); if (H.sincro) H.sincro.segna(KEY); return true; } catch (e) { return false; }
 }
+(H.ricarica = H.ricarica || {})[KEY] = function () { D = load(); };   // dopo un arrivo dalla Box (sincro.js)
 function today() { return H.ymd(new Date()); }
 function num(v) { return String(v); }   // in inglese il punto (20/10)
 function dayName(k) {
   var d = new Date(k + 'T12:00:00');
-  return (k === today() ? 'Today, ' : '') + H.GIORNI[d.getDay()] + ' ' + d.getDate() + ' ' + H.MESI[d.getMonth()] +
-    (d.getFullYear() !== new Date().getFullYear() ? ' ' + d.getFullYear() : '');
+  return (k === today() ? 'Today, ' : '') + H.dataLunga(d);
 }
 /** Le pesate di quel giorno, la più recente prima. */
 function ofDay(k) {
@@ -67,7 +67,7 @@ function ofDay(k) {
 
 /* --- nel calendario: il puntino e il riquadro ----------------------------- */
 H.area({
-  id: 'peso', label: 'Weight', color: 'var(--wt)', sign: 'kg',
+  id: 'peso', color: 'var(--wt)',
   days: function () {
     var out = {};
     Object.keys(D.pesate).forEach(function (t) {
@@ -319,7 +319,7 @@ function confirmView(found, redraw) {
         var d = p.t.slice(0, 10);
         html += '<button class="sbt pbt' + (on ? ' on' : '') + (can ? '' : ' off') + '" data-t="' + esc(p.t) + '"' +
           (can ? '' : ' disabled') + ' aria-pressed="' + on + '">' +
-          '<span class="c">' + (on ? '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>' : '') + '</span>' +
+          '<span class="c">' + (on ? H.kit.TICK : '') + '</span>' +
           '<span class="pt">' + esc(dayName(d)) + (p.ora ? ' · ' + esc(p.t.slice(11, 16)) : '') + '</span>' +
           '<b class="pkg">' + (p.v.kg !== null ? esc(num(p.v.kg)) + ' kg' : '—') + '</b>' +
           (p.stato === 'incompleta' ? '' : valori(p.v)) +
